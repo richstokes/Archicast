@@ -83,6 +83,29 @@ scripts/run-flycast.sh
 Controls: mouse left/right/middle are Select/Menu/Adjust. On a controller, stick or D-pad moves the pointer, A/B/X are Select/Menu/Adjust, Start is Escape and Y is Return.
 
 
+## RISC OS 3.70 and 3.71 (experiment)
+
+<img src="docs/riscos37-flycast.png" alt="RISC OS 3.7 starting up in Flycast" width="480">
+
+Both boot to the desktop in Flycast, in ~20s. **This is a PoC, not at parity with 3.11**: no network, bundled apps, software archive or hard disc yet, and it has not run on a real console.
+
+3.7 only runs on a Risc PC, so it has its own machine layer, [src/rpc/mach.c](src/rpc/mach.c). The recompiler, interpreter, clock chip, IDE driver and both platforms are the same code as 3.11. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#risc-os-370-and-371).
+
+```bash
+scripts/build-dc37.sh 370
+```
+
+```bash
+scripts/run-flycast37.sh 370
+```
+
+Use `371` for 3.71. The ROM goes in `roms/riscos370/ROM370` or `roms/riscos371/ROM371` (4194304 bytes each), and is downloaded from the same archive.org collection if missing:
+
+| File | SHA-1 |
+| --- | --- |
+| `ROM370` | `71cbc9f12debaa7aa2aeb91d38682e6c5c4a34a5` |
+| `ROM371` | `c5fe0645e48894fb4b245abeefdc9a65d659af59` |
+
 ## Further reading
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works and how to test it.

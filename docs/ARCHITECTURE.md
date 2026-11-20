@@ -480,6 +480,76 @@ Tertis in Flycast (10/31): launched from Apps and played by script through to a 
 
 Overlay files are padded to whole sectors. In Flycast a read of `ov_4.bin`'s short last sector never returned, with sound or without. No idea why, as `ov_3.bin` had a short tail and loaded fine, and padding fixed it, so it might be worth a look down the road.
 
+## RISC OS 3.70 and 3.71
+
+### Problem Statement
+
+Can the same approach run RISC OS 3.7? It can't run on the 3.11 machine: 3.5 onwards needs a Risc PC, which shares almost no hardware with an Archimedes.
+
+| | 3.11 (Archimedes) | 3.70 / 3.71 (Risc PC) |
+| --- | --- | --- |
+| CPU | ARM2, 26-bit | ARM710: 26-bit modes for the OS, 32-bit modes for exceptions, CP15 |
+| Memory map | MEMC, 32KB pages, CAM writes | ARM MMU, 4KB pages, page tables the guest owns |
+| I/O | IOC | IOMD (IOC-like timers and interrupts, plus DMA) |
+| Video | VIDC1, 16 colour palette | VIDC20, 256 entries of 24 bits, screen in DRAM via IOMD |
+| Keyboard, mouse | Acorn serial protocol | PS/2 keyboard, quadrature mouse counters |
+| Sound | MEMC DMA | IOMD DMA, two buffers in turn |
+| ROM | 2MB | 4MB |
+
+### Proposal
+
+A second machine layer, `src/rpc/mach.c`, behind the same `cpu.h` interface, and everything else shared:
+
+- `tools/armxlat.py --machine rpc`: the same recompiler, plus MRS/MSR, CP15, SWP and long multiplies. Jumps go through `PC_OF`, as r15 is a bare 32-bit PC in a 32-bit mode
+- `src/interp.c`: the same interpreter, with the same additions under `MACH_RPC`
+- `src/cmos.c`: the clock chip, moved out of `src/mach.c` as both machines wire a PCF8583 to the same two bits
+- `src/ide.c`, `src/host/main.c`, `src/dc/main.c`: unchanged apart from a VIDC20 palette path. The platforms still report keys by Archimedes matrix position and the Risc PC layer turns those into scan codes
+- `tools/romscan.py` loads either ROM, and `tools/mkrom37.py` is where a 3.7 image gets put together
+
+Memory is a 1024 entry cache of translations per privilege and direction (`tlb_t`), filled by walking the guest's page tables on a miss and flushed when it writes CP15. No VRAM is fitted, so the screen sits in DRAM.
+
+Decision: **only code a trace ran is recompiled.** 3.11's 2MB of ROM is ~7.8MB of SH-4, so 4MB would never fit in 16MB. The all-interpreted harness (`build/archicast37-interp`) records what a boot and the replays under `tests/rpc` execute, and `armxlat.py` compiles exactly that: ~60k instructions, 13k blocks, a 1.8MB ELF. Everything else falls back to the interpreter. The idea being, the trace is made at build time from the ROM in hand, so nothing is committed and 3.70 and 3.71 need no separate seed files. To make more of the OS native, add a replay that uses it.
+
+The whole ROM and 4MB of RAM sit in memory (~10MB with the ELF), so nothing streams from disc and there are no overlays.
+
+### Things that bit us
+
+- The self test at power on runs from the ROM's image at address zero, then from a mapping of physical memory at `0x8000xxxx` in SVC32, before the kernel settles at `0x38xxxxx`. Blocks have their ROM address compiled in, so all of that is interpreted
+- Clearing CP15's 32-bit program bit has to drop the CPU out of a 32-bit mode. The self test does it and then uses `TEQP` to change mode
+- The keyboard status register's parity bit has to be right, or the PS/2 driver throws every byte away and the kernel waits 2s for a keyboard that never shows up
+- The kernel's delay loop latches timer 0 and counts the changes, 400,000 for 0.2s. Time only moves at a poll, so each latch moves the timers on a tick (`ticks_ahead`)
+- Every 26-bit function return rewrites the interrupt bits. Polling on each one made start up take 150s of harness time. It now polls only when an interrupt was actually let in
+- The self test failed three checks and then spent ~60M instructions blinking a fault code on the floppy light, ~40s in Flycast:
+  - The 3.70 image's additive checksum comes to `0x0625B2CD`, not zero, in both the archive.org and 4corn copies. `mkrom37.py` adjusts the balancing word. 3.71 is fine
+  - It times a frame with timer 0 and wants 19.8 to 20.2ms, and times two sound buffers with timer 1 and wants 10.03 to 10.29ms. So the registers those loops watch read the clock themselves (`io_sync`), timers and sound skip the time spent presenting, and flyback is raised after the present, not before
+
+### Results (11/20)
+
+| | Harness, interpreted | Harness, recompiled | Flycast |
+| --- | --- | --- | --- |
+| 3.70 desktop | `C431E088` | `C431E088` | `C431E088` at ~20s |
+| 3.71 desktop | `C431E088` | `C431E088` | `C431E088` at ~22s |
+| Apps folder opened by mouse | `08F2FD6A` | `08F2FD6A` | not run |
+| `*fx 0` typed at F12 | `37531388` | not run | not run |
+
+A capture of the Flycast window shows the 3.7 banner with the right colours, so the VIDC20 path in `src/dc/main.c` works for 16 colours. The recompiled harness interprets ~16M instructions over a boot against ~250M all-interpreted, so ~94% of start up is native.
+
+3.11 after the shared code moved: all 25 replays in `tests/expected.txt` give the same sums as the tree did before, and the 306 interpreter cases pass. Of note is that `tertis.replay` and `tertis-exit.replay` come out as `A4370667` and `C6174964` on both, not the sums the file expects. No idea why yet; it predates this work.
+
+Harness switches added for this, all on `build/archicast37-interp`: `DREAM_BREAK=<hex pc>` logs the registers each time that address runs, `DREAM_WATCHDOG=<seconds>` stops a run that never polls, `DREAM_PROF=1` lists the busiest instructions, and `DREAM_TRACE_OUT=<prefix>` writes the trace the recompiler takes. `tools/rommod.py` names the module an address is in. `assets/cmos37.bin` starts as a copy of the 3.11 image, which 3.7 reads happily (mode 27, VGA, Desktop is still module 10).
+
+Not done, and why it's a PoC:
+
+- Real hardware. Flycast timing is not console timing, and the self test's timing checks are the obvious thing to break there
+- No `DreamApps` module in the 3.7 ROM, so no network, bundled apps, Dreambox, printing or `!Find`
+- The IDE drives are attached but untested, and the SD card format prompt isn't wired up. No floppy controller is modelled (the Risc PC's is an 82077, not the WD1772 `src/fdc.c` speaks)
+- Sound goes out as 8-bit log through the same path as 3.11, but nobody has listened to it. 16-bit sound is not handled
+- Only modes up to 256 colours are presented
+- Speed. Anything outside the trace is interpreted at ~1.8M instructions/s, so `!Draw` and friends will crawl until a replay covers them
+- An abort resumes after the first memory access of its block, as on 3.11. Nothing in a normal session aborts, but a Risc PC kernel expects to fix up and retry
+
+Open question: is the traced set the right split, or should modules like the Wimp and FileSwitch be compiled whole? I am not strongly-opinionated; traces are cheap to extend and keep the ELF small.
+
 ## Next Steps
 
 1. Look at the real screen, try physical keyboard and mouse, and catch the boot hang if it recurs
