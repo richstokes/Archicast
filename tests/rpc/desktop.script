@@ -1,0 +1,17 @@
+# Icon bar menus, the card's directory, then the task and display managers
+menu 82 452
+wait 2
+key 0 0
+click 33 452
+wait 3
+menu 120 120
+wait 2
+shot build/s-desk1.ppm
+key 0 0
+click 615 452
+wait 3
+drag 260 8 320 70
+wait 1
+click 572 452
+wait 3
+shot build/s-desk2.ppm

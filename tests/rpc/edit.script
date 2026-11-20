@@ -1,0 +1,9 @@
+# Run !Edit from Apps, open a window from its icon and type into it
+click 82 452
+dclick 45 107
+wait 4
+click 530 452
+wait 2
+type The quick brown fox jumps over the lazy dog.\n
+type RISC OS 3.71 on a Dreamcast\n
+shot build/s-edit.ppm

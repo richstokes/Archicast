@@ -343,7 +343,8 @@ static void hd_open(void)
 	int unit = 0;
 	hd_opened = 1;
 	if (rw) {
-		FILE *f = fopen(rw, "r+b");
+		/* DREAM_HD_NEW starts from a blank card whatever the file held */
+		FILE *f = getenv("DREAM_HD_NEW") ? 0 : fopen(rw, "r+b");
 		if (!f) {
 			f = fopen(rw, "w+b");
 			fseek(f, 8LL * 1000 * 1000 * 1000 - 1, SEEK_SET);

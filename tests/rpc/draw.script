@@ -1,0 +1,25 @@
+# Run !Draw, then a rectangle, an ellipse, a line and some text, and its menu
+click 82 452
+dclick 235 45
+wait 6
+click 530 452
+wait 4
+click 32 190
+click 100 60
+click 250 160
+click 32 164
+click 320 200
+click 370 240
+click 32 24
+click 80 250
+click 200 280
+dclick 300 220
+click 32 216
+click 100 290
+type Hello from Draw\n
+click 32 244
+click 150 100
+menu 200 200
+wait 1
+shot build/s-draw.ppm
+key 0 0

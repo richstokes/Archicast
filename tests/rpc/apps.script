@@ -1,0 +1,4 @@
+# Open the Apps folder from the icon bar. The card's icon sits to its left.
+click 82 452
+wait 2
+shot build/s-apps.ppm

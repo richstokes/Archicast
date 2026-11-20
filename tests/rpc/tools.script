@@ -1,0 +1,12 @@
+# The small ROM apps: !Alarm, !Chars and !Help
+click 82 452
+dclick 45 45
+wait 4
+dclick 140 45
+wait 4
+dclick 235 107
+wait 4
+click 420 150
+click 520 444
+wait 3
+shot build/s-tools.ppm

@@ -1,0 +1,13 @@
+# Make a directory on the card, save into it, list and verify the disc
+key 0 12
+type cdir adfs::4.$.Work\n
+wait 2
+type save adfs::4.$.Work.Bytes 8000 +400\n
+wait 3
+type cat adfs::4.$.Work\n
+wait 2
+type free :4\n
+wait 2
+type verify 4\n
+wait 8
+shot build/s-hd.ppm

@@ -1,0 +1,11 @@
+# Run !Paint, make a sprite and open it
+click 82 452
+dclick 330 170
+wait 6
+click 530 452
+wait 4
+click 410 304
+wait 3
+dclick 60 80
+wait 4
+shot build/s-paint.ppm

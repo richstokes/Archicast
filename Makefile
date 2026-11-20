@@ -219,7 +219,7 @@ RPC_FLAGS = $(RPC_DEBUG) -O2 -g -Isrc -DMACH_RPC -DARM_INTERP -DSTOP_ON_MISS -fn
 RPC_SHARED = cmos ide hdformat net net_sock web print dreambox
 RPC_COMMON_OBJ = $(RPC_HOSTOBJ)/main.o $(RPC_HOSTOBJ)/net_host.o $(patsubst %,$(RPC_HOSTOBJ)/%.o,$(RPC_SHARED))
 RPC_REPLAYS = $(wildcard tests/rpc/*.replay)
-.PHONY: rpc-rom rpc-trace rpc-gen rpc-host rpc-dc
+.PHONY: rpc-rom rpc-trace rpc-gen rpc-host rpc-dc rpc-check
 
 $(RPC_HOSTOBJ)/%_a.o: src/rpc/%.c src/cpu.h
 	@mkdir -p $(RPC_HOSTOBJ)
@@ -255,14 +255,26 @@ rpc-rom:
 	@mkdir -p $(RPC_DIR)
 	python3 tools/mkapps.py $(RPC_ROM_DIR) $(RPC_DIR) --machine=rpc
 
-# What a boot and each replay under tests/rpc execute, for the recompiler
+# What a boot and each replay under tests/rpc execute, for the recompiler. Every
+# run gets a blank card, as the replays expect its icon on the icon bar.
 RPC_BOOT_SECONDS ?= 25
+RPC_RUN = DREAM_HD_NEW=1 DREAM_HD=$(RPC_DIR)/test-hd.img
 rpc-trace: rpc-rom build/archicast37-interp
-	DREAM_TRACE_FRESH=1 DREAM_TRACE_OUT=$(RPC_DIR)/boot ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $(RPC_BOOT_SECONDS) $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace|^stopped"
+	$(RPC_RUN) DREAM_TRACE_FRESH=1 DREAM_TRACE_OUT=$(RPC_DIR)/boot ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $(RPC_BOOT_SECONDS) $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace|^stopped"
 	@for r in $(RPC_REPLAYS); do \
 		s=$$(awk '$$1+0 > m {m = $$1+0} END {print int(m) + 3}' $$r); \
-		DREAM_TRACE_OUT=$(RPC_DIR)/boot DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace" | sed "s|^|$$r: |"; \
+		$(RPC_RUN) DREAM_TRACE_OUT=$(RPC_DIR)/boot DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace" | sed "s|^|$$r: |"; \
 	done
+
+# Every replay on the recompiled harness against the all-interpreted one: the
+# screen sums at each shot have to be the same
+rpc-check: build/archicast37-interp $(RPC_DIR)/archicast-host
+	@fail=0; for r in $(RPC_REPLAYS); do \
+		s=$$(awk '$$1+0 > m {m = $$1+0} END {print int(m) + 3}' $$r); \
+		a=$$($(RPC_RUN) DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
+		b=$$($(RPC_RUN) DREAM_REPLAY=$$r $(RPC_DIR)/archicast-host $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
+		if [ -n "$$a" ] && [ "$$a" = "$$b" ]; then echo "ok $$r $$a"; else echo "FAIL $$r: interpreted $$a recompiled $$b"; fail=1; fi; \
+	done; exit $$fail
 
 rpc-gen: rpc-trace
 	python3 tools/armxlat.py $(RPC_DIR)/rom.bin $(RPC_GEN) --machine rpc --trace $(RPC_DIR)/boot

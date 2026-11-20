@@ -1,0 +1,19 @@
+# The command line and BASIC
+key 0 12
+type modules\n
+wait 2
+type show\n
+wait 2
+type cat\n
+wait 1
+type time\n
+type basic\n
+wait 1
+type 10 FOR I%=1 TO 20\n
+type 20 PRINT I%*I%;" ";SQR(I%)\n
+type 30 NEXT\n
+type 40 MODE 27:CIRCLE FILL 640,512,200:GCOL 1:RECTANGLE 100,100,300,200\n
+type RUN\n
+wait 3
+shot build/s-cli.ppm
+type QUIT\n

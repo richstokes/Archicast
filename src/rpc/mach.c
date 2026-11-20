@@ -1619,12 +1619,19 @@ void mach_dump(void)
 		vidc.hdsr, vidc.hder, vidc.vdsr, vidc.vder, kb.scanning, kb.enabled, (kb.tail - kb.head) & 63);
 }
 
-/* Checksum of the visible screen memory, comparable between platforms */
+/* Checksum of the picture, comparable between platforms. It follows the screen
+ * round where hardware scrolling has wrapped it, so a command line that has
+ * scrolled sums the same however the memory behind it is laid out. */
 u32 mach_screen_sum(const screen_t *s)
 {
-	u32 size = (u32)(s->width * s->bpp / 8) * (u32)s->height, sum = 2166136261u, i;
-	for (i = 0; i < size && s->start + i < RAM_SIZE; i++)
-		sum = (sum ^ s->ram[s->start + i]) * 16777619u;
+	u32 size = (u32)(s->width * s->bpp / 8) * (u32)s->height, sum = 2166136261u, i, a = s->start;
+	for (i = 0; i < size; i++, a++) {
+		if (a >= s->end && s->end > s->base)
+			a = s->base;
+		if (a >= RAM_SIZE)
+			break;
+		sum = (sum ^ s->ram[a]) * 16777619u;
+	}
 	return sum;
 }
 

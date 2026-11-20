@@ -1,0 +1,5 @@
+# F12 for the command line, then a command typed on the PS/2 keyboard
+key 0 12
+type fx 0\n
+wait 2
+shot build/s-keys.ppm
