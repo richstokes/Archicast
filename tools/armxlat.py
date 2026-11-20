@@ -42,6 +42,12 @@ ROM_PATCHES = {
 }
 RAM_IMAGES = {"WaveSynth", "StringLib", "Percussion"}
 ROM_BYTES = 0x200000
+# --machine rpc: RISC OS 3.70 and 3.71, which need a Risc PC (src/rpc/mach.c).
+# Their ARM710 adds the status register moves, CP15 and SWP, and has 32-bit
+# modes where r15 is a bare 32-bit PC, so a jump goes through PC_OF. The ROM is
+# 4MB, far too much native code for a Dreamcast, so only what a trace ran (and
+# what follows from it) is compiled and the interpreter takes the rest.
+RPC = False
 CHUNK = 3000
 COND = ["F_Z", "!F_Z", "F_C", "!F_C", "F_N", "!F_N", "F_V", "!F_V",
         "(F_C&&!F_Z)", "(!F_C||F_Z)", "(F_N==F_V)", "(F_N!=F_V)",
@@ -56,6 +62,26 @@ def ror(value, amount):
 
 def is_mul(i):
     return i & 0x0FC000F0 == 0x00000090
+
+
+def is_long_mul(i):
+    return RPC and i & 0x0F8000F0 == 0x00800090
+
+
+def is_swp(i):
+    return RPC and i & 0x0FB00FF0 == 0x01000090
+
+
+def is_mrs(i):
+    return RPC and i & 0x0FBF0FFF == 0x010F0000
+
+
+def is_msr(i):
+    return RPC and i & 0x0DB0F000 == 0x0120F000
+
+
+def is_cp15(i):
+    return RPC and i & 0x0F000F10 == 0x0E000F10
 
 
 def is_dp(i):
@@ -99,7 +125,7 @@ def uses_psr(i):
     k = (i >> 25) & 7
     if k == 5 and i & (1 << 24):  # BL stores flags in R14
         return True
-    if k == 7:
+    if k == 7 or is_mrs(i) or is_msr(i):
         return True
     if is_dp(i) and ((i >> 12) & 15 == 15 or (i >> 16) & 15 == 15 or i & 15 == 15):
         return True
@@ -137,7 +163,10 @@ class Emit:
         return self.lit(offset) if n == 15 else f"C->r[{n}]"
 
     def goto_indirect(self, expr):
-        self.line(f"TAIL(dispatch(({expr})&{MASK26:#x}u));")
+        if RPC:
+            self.line(f"TAIL(dispatch(PC_OF({expr})));")
+        else:
+            self.line(f"TAIL(dispatch(({expr})&{MASK26:#x}u));")
 
     def shifter(self, want_carry):
         """Return (operand expr, carry expr or None); may emit a temporary."""
@@ -177,6 +206,14 @@ class Emit:
         op, s, rn, rd = (i >> 21) & 15, bool(i & (1 << 20)), (i >> 16) & 15, (i >> 12) & 15
         logical = op in (0, 1, 8, 9, 12, 13, 14, 15)
         compare = 8 <= op <= 11
+        if is_mrs(i):
+            self.line(f"C->r[{rd}]=arm_mrs({(i >> 22) & 1});")
+            return
+        if is_msr(i):
+            b, _ = self.shifter(False)
+            self.line(f"arm_msr({(i >> 22) & 1},{b},{(i >> 16) & 1});")
+            self.line(f"TAIL(dispatch({self.lit(4)}));")
+            return
         reg_shift = not i & (1 << 25) and i & 0x10
         offset = 12 if reg_shift else 8
         need_c = s and logical and "C" in live and shifter_sets_carry(i) and rd != 15
@@ -255,6 +292,36 @@ class Emit:
         self.line(f"u32 r={expr}; C->r[{rd}]=r;")
         if i & (1 << 20):
             self.line("C->fn=r; C->fz=r;")
+
+    def long_mul(self):
+        i = self.i
+        hi, lo, rs, rm = (i >> 16) & 15, (i >> 12) & 15, (i >> 8) & 15, i & 15
+        if i & (1 << 22):
+            self.line(f"uint64_t v=(uint64_t)((int64_t)(s32)C->r[{rm}]*(s32)C->r[{rs}]);")
+        else:
+            self.line(f"uint64_t v=(uint64_t)C->r[{rm}]*C->r[{rs}];")
+        if i & (1 << 21):
+            self.line(f"v+=(uint64_t)C->r[{hi}]<<32|C->r[{lo}];")
+        self.line(f"C->r[{lo}]=(u32)v; C->r[{hi}]=(u32)(v>>32);")
+        if i & (1 << 20):
+            self.line("C->fn=(u32)(v>>32); C->fz=v!=0;")
+
+    def swp(self):
+        i = self.i
+        rn, rd, rm = (i >> 16) & 15, (i >> 12) & 15, i & 15
+        size = 8 if i & (1 << 22) else 32
+        self.line(f"u32 at=C->r[{rn}],v=C->r[{rm}],old=ld{size}(at); st{size}(at,v); C->r[{rd}]=old;")
+
+    def cp15(self):
+        i = self.i
+        rd = (i >> 12) & 15
+        self.line(f"if(!mach_privileged()) TAIL(undef_insn({self.pc_arg()}));")
+        if i & (1 << 20):
+            self.line(f"C->r[{rd}]=cp15_read({i:#x}u);" if rd != 15 else f"cp15_read({i:#x}u);")
+        else:
+            self.line(f"cp15_write({i:#x}u,{self.rn(rd, 12)});")
+        # The address space may just have changed under this block
+        self.line(f"TAIL(dispatch({self.lit(4)}));")
 
     def single(self):
         i = self.i
@@ -369,6 +436,12 @@ class Emit:
         k = (i >> 25) & 7
         if is_mul(i):
             body.mul(live)
+        elif is_long_mul(i):
+            body.long_mul()
+        elif is_swp(i):
+            body.swp()
+        elif is_cp15(i):
+            body.cp15()
         elif k in (0, 1):
             if k == 0 and i & 0x90 == 0x90:
                 body.line(f"TAIL(undef_insn({self.pc_arg()}));")
@@ -422,6 +495,10 @@ def writes_pc_any(i):
 
 def psr_side_effect(i):
     """Instructions after which translated flow must go through dispatch."""
+    if is_msr(i) or is_cp15(i):
+        return True
+    if is_mrs(i):
+        return False
     return is_dp(i) and 8 <= (i >> 21) & 15 <= 11 and (i >> 12) & 15 == 15
 
 
@@ -429,7 +506,7 @@ def read_bitmap(path):
     data = Path(path).read_bytes()
     result = []
     start = ROM_BASE >> 5
-    for index in range(start, start + (0x200000 >> 5)):
+    for index in range(start, start + (ROM_BYTES >> 5)):
         byte = data[index]
         for bit in range(8):
             if byte & (1 << bit):
@@ -439,8 +516,9 @@ def read_bitmap(path):
 
 def collect(rom, traces, extra):
     modules = [module_info(rom, offset) for offset in find_chain(rom)]
-    seeds = [0x1AC] + extra
-    seeds += [seed for m in modules if m["title"] not in SKIP_MODULES for seed in m["seeds"]]
+    seeds = ([] if RPC else [0x1AC]) + extra
+    if not RPC:
+        seeds += [seed for m in modules if m["title"] not in SKIP_MODULES for seed in m["seeds"]]
     if any(m["title"] == "DreamApps" for m in modules):
         seeds += box_entries()
     jumps, ram, traced = set(), set(), set()
@@ -453,13 +531,18 @@ def collect(rom, traces, extra):
         for (key,) in struct.iter_unpack("<Q", blob):
             if key:
                 ram.add((key & 0xFFFFFFFE, key >> 32))
+    if RPC:
+        # Only what ran: following branches the trace never took would pull in
+        # most of a module for each routine it touched
+        ENTRIES.clear()
+        return traced | set(extra), jumps | set(extra), ram, traced
     code = sweep(rom, modules, walk(rom, seeds))
     return code, jumps | set(extra), ram, traced
 
 
 def leaders(rom, code, jumps, base=ROM_BASE):
     lead = {o for o in jumps if o in code}
-    lead |= {0x1AC} | ENTRIES
+    lead |= ENTRIES if RPC else {0x1AC} | ENTRIES
     for pc in code:
         i = word(rom, pc)
         k = (i >> 25) & 7
@@ -706,11 +789,19 @@ def main():
     parser.add_argument("--trace", action="append", default=[])
     parser.add_argument("--seeds", help="text file of extra ROM entry points")
     parser.add_argument("--ram-words", help="text file of extra RAM instruction words")
+    parser.add_argument("--machine", choices=("arc", "rpc"), default="arc",
+                        help="arc for RISC OS 3.11, rpc for 3.70 and 3.71")
     args = parser.parse_args()
+    global RPC, ROM_BYTES
     image = Path(args.rom).read_bytes()
+    if args.machine == "rpc":
+        RPC, ROM_BYTES = True, 0x400000
+        OVERLAYS.clear()
+        ROM_PATCHES.clear()
+        RAM_IMAGES.clear()
     rom = bytearray(image[:ROM_BYTES])
     # BASIC apps are data in the pack, with nothing to recompile
-    apps = [app for app in load_apps(Path(args.rom).parent / "upstream") if "code" in app]
+    apps = [] if RPC else [app for app in load_apps(Path(args.rom).parent / "upstream") if "code" in app]
     for offset, (old, new) in ROM_PATCHES.items():
         if word(rom, offset) != old:
             raise SystemExit(f"ROM patch at {offset:#x} does not match this ROM")
@@ -724,7 +815,8 @@ def main():
                 extra.append(value - ROM_BASE if value >= ROM_BASE else value)
     code, jumps, ram, traced = collect(rom, args.trace, extra)
     lead = leaders(rom, code, jumps)
-    kernel_end = find_chain(rom)[0]
+    # 3.7 keeps its kernel in the first module, after the self test
+    kernel_end = find_chain(rom)[1 if RPC else 0]
     modules = [module_info(rom, offset) for offset in find_chain(rom)]
     ranges = []
     unit_of = {}

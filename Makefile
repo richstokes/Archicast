@@ -209,12 +209,17 @@ $(MKDCDISC_BIN): $(MKDCDISC_SRC)/meson.build $(MKDCDISC_SRC)/meson_options.txt $
 
 # --- RISC OS 3.70 and 3.71 ---
 # These need a Risc PC: src/rpc/mach.c replaces src/mach.c, and the rest is shared.
-# archicast37-interp runs the whole ROM through the ARM interpreter.
+# RPC_VER picks the ROM. scripts/build-dc37.sh and scripts/run37.sh drive these.
+RPC_VER ?= 370
+RPC_ROM_DIR ?= roms/riscos$(RPC_VER)
+RPC_DIR = build/rpc$(RPC_VER)
+RPC_GEN = $(RPC_DIR)/gen
 RPC_HOSTOBJ = build/rpc-host
 RPC_FLAGS = $(RPC_DEBUG) -O2 -g -Isrc -DMACH_RPC -DARM_INTERP -DSTOP_ON_MISS -fno-strict-aliasing -Wall -Wno-unused-function -Wno-unknown-pragmas
-RPC_SHARED = cmos interp ide hdformat
-RPC_INTERP_OBJ = $(RPC_HOSTOBJ)/mach_a.o $(RPC_HOSTOBJ)/interp_a.o $(RPC_HOSTOBJ)/nogen.o $(RPC_HOSTOBJ)/main.o \
-	$(patsubst %,$(RPC_HOSTOBJ)/%.o,$(filter-out interp,$(RPC_SHARED)))
+RPC_SHARED = cmos ide hdformat
+RPC_COMMON_OBJ = $(RPC_HOSTOBJ)/main.o $(patsubst %,$(RPC_HOSTOBJ)/%.o,$(RPC_SHARED))
+RPC_REPLAYS = $(wildcard tests/rpc/*.replay)
+.PHONY: rpc-rom rpc-trace rpc-gen rpc-host rpc-dc
 
 $(RPC_HOSTOBJ)/%_a.o: src/rpc/%.c src/cpu.h
 	@mkdir -p $(RPC_HOSTOBJ)
@@ -224,11 +229,11 @@ $(RPC_HOSTOBJ)/%_a.o: src/%.c src/cpu.h src/appunit.h
 	@mkdir -p $(RPC_HOSTOBJ)
 	$(HOSTCC) $(RPC_FLAGS) -DARM_INTERP_ALL -c $< -o $@
 
-$(RPC_HOSTOBJ)/%.o: src/%.c src/cpu.h
+$(RPC_HOSTOBJ)/%.o: src/rpc/%.c src/cpu.h
 	@mkdir -p $(RPC_HOSTOBJ)
 	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
 
-$(RPC_HOSTOBJ)/%.o: src/rpc/%.c src/cpu.h
+$(RPC_HOSTOBJ)/%.o: src/%.c src/cpu.h src/appunit.h
 	@mkdir -p $(RPC_HOSTOBJ)
 	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
 
@@ -236,7 +241,39 @@ $(RPC_HOSTOBJ)/main.o: src/host/main.c src/cpu.h
 	@mkdir -p $(RPC_HOSTOBJ)
 	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
 
-build/archicast37-interp: $(RPC_INTERP_OBJ)
+# The whole ROM through the ARM interpreter. It is the reference the recompiled
+# build is checked against, and its runs are where the recompiler's traces come from.
+build/archicast37-interp: $(RPC_HOSTOBJ)/mach_a.o $(RPC_HOSTOBJ)/interp_a.o $(RPC_HOSTOBJ)/nogen.o $(RPC_COMMON_OBJ)
+	$(HOSTCC) -o $@ $^
+
+# The ROM image, downloaded if it is not there (tools/romscan.py)
+rpc-rom:
+	@mkdir -p $(RPC_DIR)
+	python3 tools/mkrom37.py $(RPC_ROM_DIR) $(RPC_DIR)/rom.bin
+
+# What a boot and each replay under tests/rpc execute, for the recompiler
+RPC_BOOT_SECONDS ?= 25
+rpc-trace: rpc-rom build/archicast37-interp
+	DREAM_TRACE_FRESH=1 DREAM_TRACE_OUT=$(RPC_DIR)/boot ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $(RPC_BOOT_SECONDS) $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace|^stopped"
+	@for r in $(RPC_REPLAYS); do \
+		s=$$(awk '$$1+0 > m {m = $$1+0} END {print int(m) + 3}' $$r); \
+		DREAM_TRACE_OUT=$(RPC_DIR)/boot DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace" | sed "s|^|$$r: |"; \
+	done
+
+rpc-gen: rpc-trace
+	python3 tools/armxlat.py $(RPC_DIR)/rom.bin $(RPC_GEN) --machine rpc --trace $(RPC_DIR)/boot
+
+RPC_XLAT_SRC = $(wildcard $(RPC_GEN)/xlat_*.c) $(wildcard $(RPC_GEN)/ov_index.c)
+RPC_XLAT_HOST = $(patsubst $(RPC_GEN)/%.c,$(RPC_DIR)/host/%.o,$(RPC_XLAT_SRC))
+
+$(RPC_DIR)/host/%.o: $(RPC_GEN)/%.c src/cpu.h
+	@mkdir -p $(RPC_DIR)/host
+	@$(HOSTCC) -O1 -g -Isrc -DMACH_RPC -fno-strict-aliasing -Wno-unused-value -Wno-parentheses-equality -c $< -o $@
+
+# Recompiled ROM code, with the interpreter for everything the trace never ran
+rpc-host: $(RPC_DIR)/archicast-host
+
+$(RPC_DIR)/archicast-host: $(RPC_XLAT_HOST) $(RPC_HOSTOBJ)/mach.o $(RPC_HOSTOBJ)/interp.o $(RPC_COMMON_OBJ)
 	$(HOSTCC) -o $@ $^
 
 clean:

@@ -1161,21 +1161,21 @@ static block_fn table_find(const block_t *table, u32 mask, u32 key)
 	}
 }
 
-/* Recompiled blocks are keyed by ROM address. Before the kernel turns the MMU
- * on it runs from the ROM's image at zero, which is the same code. */
+/* Recompiled blocks are keyed by ROM address; anything else is interpreted */
 static block_fn find_block(u32 pc)
 {
 	if (!mach_code_page(pc))
 		return prefetch_abort;
 #ifndef ARM_INTERP_ALL
 	if (block_table_mask) {
-		block_fn fn = 0;
-		if (pc - ROM_BASE < ROM_SIZE)
-			fn = table_find(block_table, block_table_mask, pc);
-		else if (pc < ROM_SIZE && !(cp15.control & CTL_M))
-			fn = table_find(block_table, block_table_mask, ROM_BASE + pc);
-		if (fn)
-			return fn;
+		/* Blocks have their ROM address compiled in, so the start up code, which
+		 * runs from the image at zero and then from a mapping of physical memory,
+		 * is left to the interpreter. */
+		if (pc - ROM_BASE < ROM_SIZE && (cp15.control & CTL_M)) {
+			block_fn fn = table_find(block_table, block_table_mask, pc);
+			if (fn)
+				return fn;
+		}
 	}
 #endif
 #ifdef ARM_INTERP
@@ -1325,6 +1325,12 @@ void mach_poll(u32 pc)
 void mach_dump(void)
 {
 	u32 i;
+#if defined(ARM_INTERP) && !defined(__sh__)
+	{
+		extern unsigned long long arm_insns;
+		plat_log("interpreted %llu ARM instructions\n", arm_insns);
+	}
+#endif
 	plat_log("aborts %u, last addr=%08X pc=%07X fsr=%02X; tlb flushes %u\n", abort_count, abort_addr,
 		abort_pc, cp15.fsr, tlb_flushes);
 	plat_log("mode=%02X psr=%08X control=%08X ttb=%08X dacr=%08X\n", mode5, cpsr_get(), cp15.control,
@@ -1348,6 +1354,49 @@ void mach_dump(void)
 		plat_log("swi %07X m%02X %06X r0=%08X r1=%08X r2=%08X\n", swi_ring[i & 63].pc,
 			swi_ring[i & 63].mode, swi_ring[i & 63].num, swi_ring[i & 63].r0,
 			swi_ring[i & 63].r1, swi_ring[i & 63].r2);
+#if defined(ARM_INTERP_ALL) && !defined(__sh__)
+	if (getenv("DREAM_TRACE_OUT")) {
+		/* What this run executed, in the format tools/armxlat.py takes with --trace:
+		 * a bit per instruction of the 26-bit address space, for code run and for
+		 * branch targets. Later runs add to the files already there, unless
+		 * DREAM_TRACE_FRESH is set. */
+		extern u32 arm_hist_rom[];
+		extern u8 arm_jump_rom[];
+		static u8 bits[1 << 21], jump[1 << 21];
+		char path[512];
+		FILE *f;
+		u32 n = 0;
+		snprintf(path, sizeof(path), "%s.bits", getenv("DREAM_TRACE_OUT"));
+		if (!getenv("DREAM_TRACE_FRESH") && (f = fopen(path, "rb"))) {
+			fread(bits, 1, sizeof(bits), f);
+			fclose(f);
+		}
+		for (i = 0; i < ROM_SIZE / 4; i++)
+			if (arm_hist_rom[i])
+				bits[(ROM_BASE >> 5) + (i >> 3)] |= (u8)(1u << (i & 7));
+		for (i = 0; i < sizeof(bits); i++)
+			n += (u32)__builtin_popcount(bits[i]);
+		if ((f = fopen(path, "wb"))) {
+			fwrite(bits, 1, sizeof(bits), f);
+			fclose(f);
+		}
+		snprintf(path, sizeof(path), "%s.jump", getenv("DREAM_TRACE_OUT"));
+		if (!getenv("DREAM_TRACE_FRESH") && (f = fopen(path, "rb"))) {
+			fread(jump, 1, sizeof(jump), f);
+			fclose(f);
+		}
+		for (i = 0; i < ROM_SIZE / 32; i++)
+			jump[(ROM_BASE >> 5) + i] |= arm_jump_rom[i];
+		if ((f = fopen(path, "wb"))) {
+			fwrite(jump, 1, sizeof(jump), f);
+			fclose(f);
+		}
+		snprintf(path, sizeof(path), "%s.ram", getenv("DREAM_TRACE_OUT"));
+		if ((f = fopen(path, "wb")))
+			fclose(f); /* code in RAM is the interpreter's here */
+		plat_log("trace: %u ROM instructions run so far\n", n);
+	}
+#endif
 #if defined(ARM_INTERP) && !defined(__sh__)
 	if (getenv("DREAM_PROF")) {
 		/* The busiest ROM instructions */

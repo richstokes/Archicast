@@ -43,9 +43,15 @@ static u32 exit_kind;
 #endif
 
 const u8 *mach_code_page(u32 pc);
+#ifdef MACH_RPC
+#define HIST_ROM 0x400000u
+#else
+#define HIST_ROM 0x200000u
+#endif
 #if defined(MACH_RPC) && !defined(__sh__)
 u32 arm_jumps[256], arm_jump_pos; /* the last taken branches, for a post mortem */
 u32 arm_last_pc;
+u8 arm_jump_rom[HIST_ROM / 32]; /* ROM addresses branched to, a bit per instruction */
 #define NOTE_PC() (arm_last_pc = pc)
 #else
 #define NOTE_PC()
@@ -54,11 +60,6 @@ u32 arm_last_pc;
 #ifndef __sh__
 unsigned long long arm_insns;
 u32 arm_hist[0x80000 / 4]; /* RAM below 512KB, by address */
-#ifdef MACH_RPC
-#define HIST_ROM 0x400000u
-#else
-#define HIST_ROM 0x200000u
-#endif
 u32 arm_hist_rom[HIST_ROM / 4]; /* and the ROM, for the all-interpreted build */
 u32 arm_hist_rma[0x200000 / 4]; /* modules, from 0x1800000 */
 #define COUNT() (arm_insns++, pc < 0x80000 ? (void)arm_hist[pc >> 2]++ : \
@@ -643,6 +644,8 @@ mul_or_undef:
 		LEAVE(pc, EXIT_UNDEF);
 jump:
 #if defined(MACH_RPC) && !defined(__sh__)
+		if (pc - ROM_BASE < HIST_ROM)
+			arm_jump_rom[(pc - ROM_BASE) >> 5] |= (u8)(1u << ((pc >> 2) & 7));
 		if (arm_jumps[(arm_jump_pos - 1) & 255] != pc && arm_jumps[(arm_jump_pos - 2) & 255] != pc)
 			arm_jumps[arm_jump_pos++ & 255] = pc; /* loops count once */
 #endif

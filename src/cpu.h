@@ -127,6 +127,8 @@ static inline u8 *mem_page(mem_table_t table, u32 a)
 	return LIKELY(e->tag == a >> PAGE_SHIFT) ? e->page : 0;
 }
 #define ADDR_HIGH 0u /* data addresses are 32 bits wide */
+/* A value on its way into the PC: all of it in a 32-bit mode */
+#define PC_OF(v) ((v) & (__builtin_expect(C->m32, 0) ? 0xFFFFFFFCu : PC_MASK))
 u32 arm_mrs(int spsr);
 void arm_msr(int spsr, u32 value, int control);
 u32 cp15_read(u32 insn);
