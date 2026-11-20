@@ -264,9 +264,16 @@ void plat_poll_input(void)
 	mach_mouse(dx, dy, button_mask);
 }
 
-static u8 rom[0x400000];
-static u32 pages_touched[4];
-static u32 page_loads[128];
+static u8 rom[0x800000];
+static size_t rom_bytes;
+static u32 pages_touched[8];
+static u32 page_loads[256];
+
+u32 plat_rom_bytes(void)
+{
+	return (u32)rom_bytes;
+}
+
 
 void plat_rom_read(u32 page, u8 *dest)
 {
@@ -416,7 +423,10 @@ static void watchdog(int sig)
 static u8 *read_file(const char *path, size_t want, u8 *dest)
 {
 	FILE *f = fopen(path, "rb");
-	if (!f || (fread(dest, 1, want, f) != want && want != sizeof(rom))) {
+	size_t got = f ? fread(dest, 1, want, f) : 0;
+	if (dest == rom)
+		rom_bytes = got;
+	if (!f || (got != want && want != sizeof(rom))) {
 		fprintf(stderr, "cannot read %s\n", path);
 		exit(1);
 	}

@@ -19,6 +19,11 @@ PACK_BASE = 0x3C00000
 PAGE = 0x8000
 MODULE_AT = 0x1FFD00  # padding after the credits text, before the checksum words
 ROM_END = 0x1FFFE0
+# RISC OS 3.71 (--machine rpc) is 4MB with ~350KB unused before its checksum
+# words. Its kernel maps a second image of the ROM at PACK_BASE, and
+# src/rpc/mach.c shows the pack there instead.
+RPC_MODULE_AT = 0x3A8D10
+RPC_ROM_END = 0x3FFFF0
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -380,18 +385,32 @@ def patch_rom(rom):
     chain = find_chain(bytes(rom))
     last = chain[-1]
     if word(rom, last + word(rom, last)) != 0 or rom[MODULE_AT:ROM_END] != b"\xff" * (ROM_END - MODULE_AT):
-        sys.exit("this ROM's layout is not the expected 3.11 image")
+        sys.exit("this ROM's layout is not the expected image")
     module = arm_module()
     if MODULE_AT + 8 + len(module) > ROM_END:
         sys.exit(f"the module is {len(module)} bytes, too big for the gap")
     struct.pack_into("<I", rom, last, MODULE_AT - last)
     rom[MODULE_AT:MODULE_AT + 4 + len(module) + 4] = struct.pack("<I", len(module) + 4) + module + bytes(4)
+    if len(rom) == 0x400000:
+        # The Risc PC self test adds up every word bar the last two and wants
+        # zero, or it blinks a fault code for most of a minute before going on
+        words = struct.unpack(f"<{len(rom) // 4}I", rom)
+        total = sum(words[:-2]) & 0xFFFFFFFF
+        struct.pack_into("<I", rom, len(rom) - 12, (words[-3] - total) & 0xFFFFFFFF)
     return bytes(rom)
 
 
 def main():
+    global MODULE_AT, ROM_END
     rom_dir, out = sys.argv[1], Path(sys.argv[2])
-    apps = load_apps(out / "upstream")
+    apps = load_apps(ROOT / "build" / "upstream")
+    if "--machine=rpc" in sys.argv[3:]:
+        MODULE_AT, ROM_END = RPC_MODULE_AT, RPC_ROM_END
+        # Lander writes straight to the Archimedes screen address and Tertis
+        # aborts in its loader, so the two games stay with 3.11. They are also
+        # the only apps with native units, which the Risc PC layer has no need
+        # to load as a result.
+        apps = [app for app in apps if "code" not in app]
     pack = build_pack(apps)
     patched = patch_rom(load_rom(rom_dir))
     out.mkdir(exist_ok=True)

@@ -42,6 +42,11 @@ typedef uint16_t u16;
 cpu_t cpu_state;
 
 static u8 *ram, *rom;
+static int hd_units;
+/* Bundled app files follow the ROM in rom.bin. The kernel maps a second image
+ * of the ROM at 0x3C00000, which nothing uses, so the pack is shown there. */
+#define PACK_BASE 0x03C00000u
+static u32 pack_bytes;
 static jmp_buf run_env;
 
 /* --- processor ---
@@ -249,14 +254,12 @@ void swi_insn(u32 pc)
 	if ((num & 0xFDFFFF) == SWI_TRACE)
 		plat_log("swi %06X at pc=%07X r0=%08X r1=%08X r14=%08X\n", num, pc, R(0), R(1), R(14));
 #endif
-#ifdef RPC_NET
 	if (((num & 0xFDFFFFu) & ~NET_SWI_MASK) == NET_SWI_BASE) {
 		C->cur = pc;
 		net_swi(num & NET_SWI_MASK);
 		C->fv = 0;
 		TAIL(dispatch(pc + 4));
 	}
-#endif
 	take_exception(3, pc + 4, 0);
 	TAIL(dispatch(8));
 }
@@ -387,12 +390,20 @@ failed:
 	return 0;
 }
 
+/* The pack, where the address is in its window and maps to ROM */
+static u8 *mapped_page(u32 addr, u32 phys, int write)
+{
+	if (addr - PACK_BASE < pack_bytes && phys < 0x01000000u && (cp15.control & CTL_M))
+		return write ? 0 : rom + ROM_SIZE + ((addr - PACK_BASE) & ~PAGE_OFFSET);
+	return phys_page(phys, write);
+}
+
 /* Find the page for an access and remember it. Null means I/O, at *phys. */
 static u8 *page_in(u32 addr, int write, int user, u32 *phys)
 {
 	u8 *page;
 	*phys = translate(addr, write, user, 0, 0);
-	page = phys_page(*phys, write);
+	page = mapped_page(addr, *phys, write);
 	if (page) {
 		tlb_t *e = TLB_SLOT(tlb[!user][write], addr);
 		e->tag = addr >> PAGE_SHIFT;
@@ -535,7 +546,7 @@ const u8 *mach_code_page(u32 pc)
 	phys = translate(pc, 0, 0, 1, &fault);
 	if (fault)
 		return 0;
-	page = phys_page(phys, 0);
+	page = mapped_page(pc, phys, 0);
 	if (page) {
 		tlb_t *w = TLB_SLOT(tlb[1][0], pc);
 		w->tag = pc >> PAGE_SHIFT;
@@ -1121,7 +1132,53 @@ static u32 iomd_read(u32 a)
 	return 0;
 }
 
+/* --- combo chip ---
+ * An SMC 37C665 holds the IDE port, the floppy controller and the serial and
+ * parallel ports. The kernel looks for it by unlocking its configuration
+ * registers (0x55 twice to port 0x3F0) and reading the device ID. Without that
+ * it decides there is no disc hardware at all, and ADFS knows no drives. Only
+ * the IDE port has anything behind it here. */
+static struct {
+	u8 reg[16], index, unlocked, keys;
+} superio = {{0x3B, 0x9F, 0xDC, 0x78, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0x65, 0x02, 0}, 0, 0, 0};
+
+static int superio_write(u32 port, u8 v)
+{
+	if (port == 0x3F0) {
+		if (superio.unlocked) {
+			if (v == 0xAA)
+				superio.unlocked = 0;
+			else
+				superio.index = v & 15;
+			return 1;
+		}
+		if (v == 0x55 && ++superio.keys == 2) {
+			superio.unlocked = 1;
+			superio.keys = 0;
+		} else if (v != 0x55) {
+			superio.keys = 0;
+		}
+		return 1;
+	}
+	if (port == 0x3F1 && superio.unlocked) {
+		if (superio.index < 0xD)
+			superio.reg[superio.index] = v;
+		return 1;
+	}
+	return 0;
+}
+
 /* --- bus --- */
+
+/* The task file at 0x1F0 and the control and alternate status port. The floppy
+ * controller, serial and parallel ports share the chip and are not fitted. */
+#define IDE_PORT(p) (((p) & 0x3F8) == 0x1F0 || (p) == 0x3F6)
+
+#ifdef IDE_TRACE
+#define IDELOG(...) plat_log(__VA_ARGS__)
+#else
+#define IDELOG(...) ((void)0)
+#endif
 
 static u32 io_read(u32 a, int word)
 {
@@ -1131,8 +1188,13 @@ static u32 io_read(u32 a, int word)
 	C->budget -= 4;
 	if (a - 0x03200000u < 0x10000u)
 		return iomd_read(a);
-	if (ide_owns(a))
-		return ide_read(a, word);
+	if ((a & 0xFFFFF000u) == 0x03010000u && ((a >> 2) & 0x3FF) == 0x3F1 && superio.unlocked)
+		return superio.reg[superio.index];
+	if (ide_owns(a) && IDE_PORT((a >> 2) & 0x3FF)) {
+		u32 v = ide_read(a, word);
+		IDELOG("ide rd %03X = %04X\n", (a - 0x03010000u) >> 2, v);
+		return v;
+	}
 	if ((a & 0xFFFF0000u) == 0x03310000u) /* mouse buttons, active low */
 		return 0x8F | (kb.buttons & 1 ? 0 : 0x40) | (kb.buttons & 2 ? 0 : 0x20) | (kb.buttons & 4 ? 0 : 0x10);
 	IOLOG("io read %08X pc=%07X\n", a, C->cur);
@@ -1145,7 +1207,10 @@ static void io_write(u32 a, u32 v, int word)
 		iomd_write(a, v);
 	} else if (a - 0x03400000u < 0x00200000u) {
 		vidc_write(v);
-	} else if (ide_owns(a)) {
+	} else if ((a & 0xFFFFF000u) == 0x03010000u && superio_write((a >> 2) & 0x3FF, (u8)v)) {
+		;
+	} else if (ide_owns(a) && IDE_PORT((a >> 2) & 0x3FF)) {
+		IDELOG("ide wr %03X = %04X\n", (a - 0x03010000u) >> 2, word ? v & 0xFFFF : v & 0xFF);
 		ide_write(a, word ? v & 0xFFFF : v, word);
 	} else {
 #ifdef HW_LOG
@@ -1435,6 +1500,11 @@ void mach_dump(void)
 #endif
 	plat_log("aborts %u, last addr=%08X pc=%07X fsr=%02X; tlb flushes %u\n", abort_count, abort_addr,
 		abort_pc, cp15.fsr, tlb_flushes);
+#ifndef __sh__
+	if (getenv("DREAM_L1"))
+		for (i = 0x30; i < 0x48; i++)
+			plat_log("l1[%03X]=%08X\n", i, phys_ld32((cp15.ttb & 0xFFFFC000u) + i * 4));
+#endif
 	plat_log("mode=%02X psr=%08X control=%08X ttb=%08X dacr=%08X\n", mode5, cpsr_get(), cp15.control,
 		cp15.ttb, cp15.dacr);
 	for (i = 0; i < 15; i++)
@@ -1590,26 +1660,32 @@ void mach_init(const u8 *cmos_image)
 #ifdef CPU_BASE_REG
 	C = &cpu_state;
 #endif
+	pack_bytes = plat_rom_bytes() > ROM_SIZE ? (plat_rom_bytes() - ROM_SIZE + 0x7FFFu) & ~0x7FFFu : 0;
 #ifdef __sh__
 	/* 32-byte aligned so the disc driver can DMA straight into it */
 	ram = memalign(32, RAM_SIZE);
-	rom = memalign(32, ROM_SIZE);
+	rom = memalign(32, ROM_SIZE + pack_bytes);
 #else
 	ram = malloc(RAM_SIZE);
-	rom = malloc(ROM_SIZE);
+	rom = malloc(ROM_SIZE + pack_bytes);
 #endif
 	if (!ram || !rom)
 		plat_fatal("cannot allocate memory\n");
 	memset(ram, 0, RAM_SIZE);
-	for (page = 0; page < ROM_SIZE / 0x8000; page++)
+	for (page = 0; page < (ROM_SIZE + pack_bytes) / 0x8000; page++)
 		plat_rom_read(page, rom + page * 0x8000);
+	plat_hd_prepare(); /* may drop the card, which moves the archive up to master */
 	for (i = 0; i < HD_UNITS; i++) {
 		u32 sectors = plat_hd_sectors(i);
 		if (!sectors)
-			break;
+			break; /* a slave with no master is never configured */
 		ide_init(i, sectors, plat_hd_writable(i) ? "Dreamcast SD" : "Archicast archive");
 	}
+	hd_units = i;
 	sound_init();
+#ifndef HW_NO_NET /* KOS taking the adapter from dcload can hang at boot */
+	plat_net_init();
+#endif
 #if defined(ARM_INTERP) && !defined(__sh__)
 	if (getenv("DREAM_BREAK")) {
 		extern u32 arm_break;
@@ -1629,6 +1705,19 @@ void mach_init(const u8 *cmos_image)
 	last_us = plat_time_us();
 	next_frame_us = last_us + 20000;
 	cmos_init(cmos_image, last_us);
+	if (hd_units) {
+		/* ADFS keeps the number of IDE discs in the top bits of logical CMOS byte
+		 * 0x87 and its default drive in the low bits of 0x0B, as on 3.11. The
+		 * checksum at 0x3F has to follow, or the kernel resets the lot. */
+		u8 *cm = cmos_ram(), old = cm[0xC7];
+		cm[0xC7] = (u8)((old & 0x3F) | (u8)(hd_units << 6));
+		cm[0x3F] = (u8)(cm[0x3F] + cm[0xC7] - old);
+		if (plat_hd_writable(0)) {
+			old = cm[0x4B];
+			cm[0x4B] = (u8)((old & 0xF8) | 4);
+			cm[0x3F] = (u8)(cm[0x3F] + cm[0x4B] - old);
+		}
+	}
 	cmos_log_clock();
 }
 

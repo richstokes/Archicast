@@ -210,14 +210,14 @@ $(MKDCDISC_BIN): $(MKDCDISC_SRC)/meson.build $(MKDCDISC_SRC)/meson_options.txt $
 # --- RISC OS 3.70 and 3.71 ---
 # These need a Risc PC: src/rpc/mach.c replaces src/mach.c, and the rest is shared.
 # RPC_VER picks the ROM. scripts/build-dc37.sh and scripts/run37.sh drive these.
-RPC_VER ?= 370
+RPC_VER ?= 371
 RPC_ROM_DIR ?= roms/riscos$(RPC_VER)
 RPC_DIR = build/rpc$(RPC_VER)
 RPC_GEN = $(RPC_DIR)/gen
 RPC_HOSTOBJ = build/rpc-host
 RPC_FLAGS = $(RPC_DEBUG) -O2 -g -Isrc -DMACH_RPC -DARM_INTERP -DSTOP_ON_MISS -fno-strict-aliasing -Wall -Wno-unused-function -Wno-unknown-pragmas
-RPC_SHARED = cmos ide hdformat
-RPC_COMMON_OBJ = $(RPC_HOSTOBJ)/main.o $(patsubst %,$(RPC_HOSTOBJ)/%.o,$(RPC_SHARED))
+RPC_SHARED = cmos ide hdformat net net_sock web print dreambox
+RPC_COMMON_OBJ = $(RPC_HOSTOBJ)/main.o $(RPC_HOSTOBJ)/net_host.o $(patsubst %,$(RPC_HOSTOBJ)/%.o,$(RPC_SHARED))
 RPC_REPLAYS = $(wildcard tests/rpc/*.replay)
 .PHONY: rpc-rom rpc-trace rpc-gen rpc-host rpc-dc
 
@@ -241,15 +241,19 @@ $(RPC_HOSTOBJ)/main.o: src/host/main.c src/cpu.h
 	@mkdir -p $(RPC_HOSTOBJ)
 	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
 
+$(RPC_HOSTOBJ)/net_host.o: src/host/net.c src/net.h src/cpu.h
+	@mkdir -p $(RPC_HOSTOBJ)
+	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
+
 # The whole ROM through the ARM interpreter. It is the reference the recompiled
 # build is checked against, and its runs are where the recompiler's traces come from.
 build/archicast37-interp: $(RPC_HOSTOBJ)/mach_a.o $(RPC_HOSTOBJ)/interp_a.o $(RPC_HOSTOBJ)/nogen.o $(RPC_COMMON_OBJ)
 	$(HOSTCC) -o $@ $^
 
-# The ROM image, downloaded if it is not there (tools/romscan.py)
+# The ROM, downloaded if it is not there, with the DreamApps module and the app pack
 rpc-rom:
 	@mkdir -p $(RPC_DIR)
-	python3 tools/mkrom37.py $(RPC_ROM_DIR) $(RPC_DIR)/rom.bin
+	python3 tools/mkapps.py $(RPC_ROM_DIR) $(RPC_DIR) --machine=rpc
 
 # What a boot and each replay under tests/rpc execute, for the recompiler
 RPC_BOOT_SECONDS ?= 25

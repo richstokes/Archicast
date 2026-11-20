@@ -1,0 +1,8 @@
+# With DREAM_HD: make a directory on the card, save into it, and list the disc
+22 key 0 12 1
+22.2 key 0 12 0
+23 type cdir adfs::4.$.Work\n
+27 type save adfs::4.$.Work.Bytes 8000 +400\n
+32 type cat adfs::4.$.Work\n
+37 type free :4\n
+41 shot build/rpc-hd1.ppm

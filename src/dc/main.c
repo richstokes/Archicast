@@ -111,6 +111,13 @@ static file_t open_data(const char *name)
 
 static file_t rom_file = FILEHND_INVALID;
 
+u32 plat_rom_bytes(void)
+{
+	if (rom_file == FILEHND_INVALID)
+		rom_file = open_data("rom.bin");
+	return (u32)fs_total(rom_file);
+}
+
 void plat_rom_read(u32 page, u8 *dest)
 {
 	if (rom_file == FILEHND_INVALID)

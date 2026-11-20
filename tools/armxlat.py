@@ -45,8 +45,8 @@ ROM_BYTES = 0x200000
 # --machine rpc: RISC OS 3.70 and 3.71, which need a Risc PC (src/rpc/mach.c).
 # Their ARM710 adds the status register moves, CP15 and SWP, and has 32-bit
 # modes where r15 is a bare 32-bit PC, so a jump goes through PC_OF. The ROM is
-# 4MB, far too much native code for a Dreamcast, so only what a trace ran (and
-# what follows from it) is compiled and the interpreter takes the rest.
+# 4MB, far too much native code for a Dreamcast, so only what a trace ran is
+# compiled and the interpreter takes the rest. Bundled apps are compiled whole.
 RPC = False
 CHUNK = 3000
 COND = ["F_Z", "!F_Z", "F_C", "!F_C", "F_N", "!F_N", "F_V", "!F_V",
@@ -801,7 +801,9 @@ def main():
         RAM_IMAGES.clear()
     rom = bytearray(image[:ROM_BYTES])
     # BASIC apps are data in the pack, with nothing to recompile
-    apps = [] if RPC else [app for app in load_apps(Path(args.rom).parent / "upstream") if "code" in app]
+    # 3.71's pack holds no apps with code of their own (tools/mkapps.py)
+    apps = [] if RPC else [app for app in load_apps(Path(__file__).resolve().parent.parent / "build" / "upstream")
+                           if "code" in app]
     for offset, (old, new) in ROM_PATCHES.items():
         if word(rom, offset) != old:
             raise SystemExit(f"ROM patch at {offset:#x} does not match this ROM")

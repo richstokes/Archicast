@@ -42,9 +42,8 @@ def fetch_rom(directory):
             (directory / name).write_bytes(chip)
 
 
-# RISC OS 3.70 and 3.71 are 4MB and kept as one file, in a directory named for it.
+# RISC OS 3.71 is 4MB and kept as one file, in a directory named for it.
 IMAGES = {
-    "riscos370": ("ROM370", "71cbc9f12debaa7aa2aeb91d38682e6c5c4a34a5"),
     "riscos371": ("ROM371", "c5fe0645e48894fb4b245abeefdc9a65d659af59"),
 }
 
