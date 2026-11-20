@@ -1,0 +1,8 @@
+# Open the Apps folder from the icon bar. The pointer starts wherever it is,
+# so slam it into the bottom left corner first.
+22 move -3000 3000
+24 move 25 -18
+25 shot build/rpc-a1.ppm
+25.5 button 1
+25.7 button 0
+29 shot build/rpc-a2.ppm

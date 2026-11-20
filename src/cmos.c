@@ -135,6 +135,7 @@ static void cmos_write_byte(u8 v)
 				cm.is_tx = 0;
 			}
 		} else {
+			I2CLOG("i2c %.3f no device at %02X\n", now_us / 1e6, v);
 			cm.state = CM_NONE;
 			cm.byte = 0xFF;
 		}

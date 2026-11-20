@@ -141,12 +141,21 @@ static u32 cpsr_get(void)
 	return flags_word() | (C->psr & PSR_I ? 0x80 : 0) | (C->psr & PSR_F ? 0x40 : 0) | mode5;
 }
 
+/* Poll at once if an interrupt was just let in. Every 26-bit function return
+ * rewrites these bits, nearly always to what they were, so only a change counts. */
+static void masks_changed(u32 old)
+{
+	if (old & ~C->psr & (PSR_I | PSR_F))
+		C->budget = 0;
+}
+
 static void cpsr_set(u32 v)
 {
+	u32 old = C->psr;
 	set_flags(v);
 	C->psr = (C->psr & 3) | (v & 0x80 ? PSR_I : 0) | (v & 0x40 ? PSR_F : 0);
 	set_mode(cp15.control & CTL_P ? v & 0x1F : v & 3);
-	C->budget = 0; /* interrupts may just have been enabled */
+	masks_changed(old);
 }
 
 /* The S forms that write r15: the PSR bits of the value in a 26-bit mode, the
@@ -161,10 +170,11 @@ void psr_write(u32 v)
 	}
 	set_flags(v);
 	if (priv) {
+		u32 old = C->psr;
 		C->psr = (C->psr & 3) | (v & (PSR_I | PSR_F));
 		set_mode(v & 3);
+		masks_changed(old);
 	}
-	C->budget = 0;
 }
 
 u32 arm_mrs(int saved)
@@ -235,6 +245,10 @@ void swi_insn(u32 pc)
 	swi_ring[swi_pos & 63].r2 = R(2);
 	swi_ring[swi_pos & 63].mode = mode5;
 	swi_pos++;
+#ifdef SWI_TRACE
+	if ((num & 0xFDFFFF) == SWI_TRACE)
+		plat_log("swi %06X at pc=%07X r0=%08X r1=%08X r14=%08X\n", num, pc, R(0), R(1), R(14));
+#endif
 #ifdef RPC_NET
 	if (((num & 0xFDFFFFu) & ~NET_SWI_MASK) == NET_SWI_BASE) {
 		C->cur = pc;
@@ -656,6 +670,9 @@ static void kb_send(u8 v)
 
 static void kb_write(u8 v)
 {
+#ifdef KB_TRACE
+	plat_log("kb %.3f host sends %02X\n", last_us / 1e6, v);
+#endif
 	kb.tx_at = last_us + 500;
 	iomd.irqb &= (u8)~IRQB_KTX;
 	if (kb.command) { /* the argument of the last command */
@@ -706,6 +723,9 @@ static void kb_tick(uint64_t now)
 		kb.data = kb.queue[kb.head];
 		kb.head = (kb.head + 1) % 64;
 		kb.rx_full = 1;
+#ifdef KB_TRACE
+		plat_log("kb %.3f keyboard sends %02X\n", now / 1e6, kb.data);
+#endif
 		iomd.irqb |= IRQB_KRX;
 	}
 }
@@ -924,6 +944,9 @@ static void sound_write(u32 reg, u32 v)
 
 /* --- IOMD registers --- */
 
+static u32 ticks_ahead;
+static void step_timer(int n, u32 ticks);
+
 static void timer_load(int n)
 {
 	iomd.count[n] = iomd.latch[n] ? iomd.latch[n] : 0x10000;
@@ -963,6 +986,14 @@ static void iomd_write(u32 a, u32 v)
 		break;
 	case 0x48: case 0x58: timer_load((a >> 4) & 1); break;
 	case 0x4C: case 0x5C:
+		/* The kernel's delay loop latches timer 0 over and over and counts the
+		 * changes it sees, 400,000 of them for 0.2s. Time here only moves at a
+		 * poll, every few hundred branches, so each change would cost a whole
+		 * poll: 20s of start up on the harness and far worse on a console. So a
+		 * latch moves the timers on one tick, taken off the next real step. */
+		step_timer(0, 1);
+		step_timer(1, 1);
+		ticks_ahead++;
 		iomd.read[(a >> 4) & 1] = iomd.count[(a >> 4) & 1] & 0xFFFF;
 		break;
 	case 0x68: iomd.mskc = (u8)v; break;
@@ -993,7 +1024,10 @@ static void iomd_write(u32 a, u32 v)
 		IOLOG("iomd write %03X=%08X\n", reg, v);
 		break;
 	}
-	update_irq();
+	/* Only a mask can make a waiting interrupt deliverable. Polling after every
+	 * write would cost the harness 40us of its clock for each bit of I2C. */
+	if (reg == 0x18 || reg == 0x28 || reg == 0x38 || reg == 0x68 || reg == 0x78 || reg == 0x1F8)
+		update_irq();
 }
 
 static u32 iomd_read(u32 a)
@@ -1009,7 +1043,9 @@ static u32 iomd_read(u32 a)
 		iomd.irqb &= (u8)~IRQB_KRX;
 		return v;
 	case 0x08:
-		return 0x03u | (kb.enabled ? 0x08u : 0) | (kb.rx_full ? 0x20u : 0) | (kb.tx_at ? 0 : 0x80u);
+		/* Bit 2 is the parity bit that came with the byte, which is odd parity */
+		return 0x03u | (__builtin_popcount(kb.data) & 1 ? 0 : 0x04u) | (kb.enabled ? 0x08u : 0) |
+		       (kb.rx_full ? 0x20u : 0) | (kb.tx_at ? 0 : 0x80u);
 	case 0x0C: return 0xFF;
 	case 0x10: return iomd.irqa | 0x80u;
 	case 0x14: return (iomd.irqa | 0x80u) & iomd.mska;
@@ -1220,10 +1256,17 @@ static void step_timer(int n, u32 ticks)
 static void machine_tick(void)
 {
 	uint64_t now = plat_time_us();
-	u32 delta = (u32)(now - last_us), took;
+	u32 delta = (u32)(now - last_us), took, ticks = delta * 2;
 	last_us = now;
-	step_timer(0, delta * 2);
-	step_timer(1, delta * 2);
+	if (ticks_ahead >= ticks) {
+		ticks_ahead -= ticks;
+		ticks = 0;
+	} else {
+		ticks -= ticks_ahead;
+		ticks_ahead = 0;
+	}
+	step_timer(0, ticks);
+	step_timer(1, ticks);
 	if (t0_owed && !(iomd.irqa & IRQA_T0)) {
 		t0_owed--;
 		iomd.irqa |= IRQA_T0;
@@ -1301,10 +1344,40 @@ void mach_dump(void)
 		plat_log("\n");
 	}
 #endif
-	for (i = swi_pos > 24 ? swi_pos - 24 : 0; i < swi_pos; i++)
+	for (i = swi_pos > 64 ? swi_pos - 64 : 0; i < swi_pos; i++)
 		plat_log("swi %07X m%02X %06X r0=%08X r1=%08X r2=%08X\n", swi_ring[i & 63].pc,
 			swi_ring[i & 63].mode, swi_ring[i & 63].num, swi_ring[i & 63].r0,
 			swi_ring[i & 63].r1, swi_ring[i & 63].r2);
+#if defined(ARM_INTERP) && !defined(__sh__)
+	if (getenv("DREAM_PROF")) {
+		/* The busiest ROM instructions */
+		extern u32 arm_hist_rom[];
+		int n;
+		for (n = 0; n < 16; n++) {
+			u32 best = 0, at = 0;
+			for (i = 0; i < ROM_SIZE / 4; i++)
+				if (arm_hist_rom[i] > best) {
+					best = arm_hist_rom[i];
+					at = i;
+				}
+			plat_log("prof %07X %u\n", ROM_BASE + at * 4, best);
+			arm_hist_rom[at] = 0;
+		}
+	}
+#endif
+	{
+		/* Return addresses on the SVC stack, innermost first */
+		u32 sp = bank_of(mode5) == BANK_SVC ? R(13) : bank_sp[BANK_SVC], n = 0;
+		plat_log("svc stack:");
+		for (; sp < 0x01C02000u && sp >= 0x01C00000u && n < 24; sp += 4) {
+			u32 w = mach_peek(sp) & 0x03FFFFFCu;
+			if (w - ROM_BASE < ROM_SIZE) {
+				plat_log(" %07X", w);
+				n++;
+			}
+		}
+		plat_log("\n");
+	}
 	plat_log("IOMD irqa=%02X mska=%02X irqb=%02X mskb=%02X dmarq=%02X dmamsk=%02X vidinit=%08X vidcr=%08X\n",
 		iomd.irqa, iomd.mska, iomd.irqb, iomd.mskb, iomd.dmarq, iomd.dmamsk, iomd.vidinit, iomd.vidcr);
 	plat_log("palette %07X %07X %07X %07X border %06X; vidstart=%08X vidend=%08X\n", vidc.palette[0],
