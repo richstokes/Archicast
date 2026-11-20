@@ -42,8 +42,37 @@ def fetch_rom(directory):
             (directory / name).write_bytes(chip)
 
 
+# RISC OS 3.70 and 3.71 are 4MB and kept as one file, in a directory named for it.
+IMAGES = {
+    "riscos370": ("ROM370", "71cbc9f12debaa7aa2aeb91d38682e6c5c4a34a5"),
+    "riscos371": ("ROM371", "c5fe0645e48894fb4b245abeefdc9a65d659af59"),
+}
+
+
+def load_image(directory):
+    """The single file image this directory is named for, downloaded if missing."""
+    name, sha1 = IMAGES[directory.name]
+    path = directory / name
+    if not path.exists():
+        url = ROM_URL.replace("ROM311", name)
+        print(f"ROM not found in {directory}, fetching {url}", file=sys.stderr)
+        try:
+            with urllib.request.urlopen(url) as reply:
+                image = reply.read()
+        except OSError as error:
+            sys.exit(f"couldn't download the ROM ({error}); put {name} in {directory} by hand")
+        directory.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(image)
+    image = path.read_bytes()
+    if hashlib.sha1(image).hexdigest() != sha1:
+        sys.exit(f"{path} doesn't match the expected SHA-1 {sha1}")
+    return image
+
+
 def load_rom(directory):
     directory = Path(directory)
+    if directory.name in IMAGES:
+        return load_image(directory)
     if not all((directory / name).exists() for name in ROM_CHIPS):
         fetch_rom(directory)
     return b"".join((directory / name).read_bytes() for name in ROM_CHIPS)

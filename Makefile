@@ -26,6 +26,10 @@ $(HOSTOBJ)/mach.o: src/mach.c src/cpu.h
 	@mkdir -p $(HOSTOBJ)
 	$(HOSTCC) $(HOSTFLAGS) -c $< -o $@
 
+$(HOSTOBJ)/cmos.o: src/cmos.c src/cpu.h
+	@mkdir -p $(HOSTOBJ)
+	$(HOSTCC) $(HOSTFLAGS) -c $< -o $@
+
 $(HOSTOBJ)/fdc.o: src/fdc.c src/cpu.h
 	@mkdir -p $(HOSTOBJ)
 	$(HOSTCC) $(HOSTFLAGS) -c $< -o $@
@@ -68,7 +72,7 @@ $(HOSTOBJ)/net_host.o: src/host/net.c src/net.h src/print.h src/dreambox.h src/c
 
 host: build/archicast-host
 
-build/archicast-host: $(XLAT_HOST) $(HOSTOBJ)/mach.o $(HOSTOBJ)/fdc.o $(HOSTOBJ)/ide.o $(HOSTOBJ)/hdformat.o $(HOSTOBJ)/main.o $(HOSTOBJ)/net.o $(HOSTOBJ)/net_sock.o $(HOSTOBJ)/net_host.o $(HOSTOBJ)/web.o $(HOSTOBJ)/print.o $(HOSTOBJ)/dreambox.o
+build/archicast-host: $(XLAT_HOST) $(HOSTOBJ)/mach.o $(HOSTOBJ)/cmos.o $(HOSTOBJ)/fdc.o $(HOSTOBJ)/ide.o $(HOSTOBJ)/hdformat.o $(HOSTOBJ)/main.o $(HOSTOBJ)/net.o $(HOSTOBJ)/net_sock.o $(HOSTOBJ)/net_host.o $(HOSTOBJ)/web.o $(HOSTOBJ)/print.o $(HOSTOBJ)/dreambox.o
 	$(HOSTCC) -o $@ $^
 
 # Harnesses with the ARM interpreter. archicast-interp falls back to it for
@@ -76,7 +80,7 @@ build/archicast-host: $(XLAT_HOST) $(HOSTOBJ)/mach.o $(HOSTOBJ)/fdc.o $(HOSTOBJ)
 # The Dreamcast build carries the ARM interpreter, which anything loaded off a
 # disc runs through, including the whole software archive. INTERP= leaves it out.
 INTERP ?= 1
-INTERP_OBJ = $(filter-out $(HOSTOBJ)/mach.o,$(XLAT_HOST) $(HOSTOBJ)/fdc.o $(HOSTOBJ)/ide.o $(HOSTOBJ)/hdformat.o $(HOSTOBJ)/main.o $(HOSTOBJ)/net.o $(HOSTOBJ)/net_sock.o $(HOSTOBJ)/net_host.o $(HOSTOBJ)/web.o $(HOSTOBJ)/print.o $(HOSTOBJ)/dreambox.o)
+INTERP_OBJ = $(filter-out $(HOSTOBJ)/mach.o,$(XLAT_HOST) $(HOSTOBJ)/cmos.o $(HOSTOBJ)/fdc.o $(HOSTOBJ)/ide.o $(HOSTOBJ)/hdformat.o $(HOSTOBJ)/main.o $(HOSTOBJ)/net.o $(HOSTOBJ)/net_sock.o $(HOSTOBJ)/net_host.o $(HOSTOBJ)/web.o $(HOSTOBJ)/print.o $(HOSTOBJ)/dreambox.o)
 
 build/archicast-interp: src/mach.c src/interp.c src/cpu.h $(INTERP_OBJ)
 	$(HOSTCC) $(HOSTFLAGS) -O2 -DARM_INTERP -c src/mach.c -o $(HOSTOBJ)/mach_i.o
@@ -124,6 +128,10 @@ $(DC_OPTS):
 	@rm -f $(DCOBJ)/opts.*
 	@touch $@
 $(DCOBJ)/mach.o $(DCOBJ)/main.o $(DCOBJ)/interp.o: $(DC_OPTS)
+
+$(DCOBJ)/cmos.o: src/cmos.c src/cpu.h
+	@mkdir -p $(DCOBJ)
+	$(KOS_CC) $(DCFLAGS) -c $< -o $@
 
 $(DCOBJ)/fdc.o: src/fdc.c src/cpu.h
 	@mkdir -p $(DCOBJ)
@@ -175,7 +183,7 @@ $(DCOBJ)/images.o: src/dc/images.S assets/cmos.bin
 
 dc: build/archicast.elf $(OV_DC)
 
-build/archicast.elf: $(XLAT_DC) $(DCOBJ)/mach.o $(DCOBJ)/fdc.o $(DCOBJ)/ide.o $(DCOBJ)/hdformat.o $(DCOBJ)/main.o $(DCOBJ)/images.o $(DCOBJ)/net.o $(DCOBJ)/net_sock.o $(DCOBJ)/net_dc.o $(DCOBJ)/web.o $(DCOBJ)/print.o $(DCOBJ)/dreambox.o $(DCOBJ)/tls.o $(if $(INTERP),$(DCOBJ)/interp.o)
+build/archicast.elf: $(XLAT_DC) $(DCOBJ)/mach.o $(DCOBJ)/cmos.o $(DCOBJ)/fdc.o $(DCOBJ)/ide.o $(DCOBJ)/hdformat.o $(DCOBJ)/main.o $(DCOBJ)/images.o $(DCOBJ)/net.o $(DCOBJ)/net_sock.o $(DCOBJ)/net_dc.o $(DCOBJ)/web.o $(DCOBJ)/print.o $(DCOBJ)/dreambox.o $(DCOBJ)/tls.o $(if $(INTERP),$(DCOBJ)/interp.o)
 	kos-cc -o $@ $^ -lppp -lmbedtls -lmbedx509 -lmbedcrypto -Wl,--wrap=realloc -Wl,-Map,build/archicast.map
 
 # The Archimedes software archive as an ADFS hard disc, streamed off the CD.
@@ -198,6 +206,38 @@ $(MKDCDISC_BIN): $(MKDCDISC_SRC)/meson.build $(MKDCDISC_SRC)/meson_options.txt $
 	@mkdir -p build
 	@[ -f $(MKDCDISC_BUILD)/build.ninja ] || meson setup $(MKDCDISC_BUILD) $(MKDCDISC_SRC)
 	meson compile -C $(MKDCDISC_BUILD)
+
+# --- RISC OS 3.70 and 3.71 ---
+# These need a Risc PC: src/rpc/mach.c replaces src/mach.c, and the rest is shared.
+# archicast37-interp runs the whole ROM through the ARM interpreter.
+RPC_HOSTOBJ = build/rpc-host
+RPC_FLAGS = $(RPC_DEBUG) -O2 -g -Isrc -DMACH_RPC -DARM_INTERP -DSTOP_ON_MISS -fno-strict-aliasing -Wall -Wno-unused-function -Wno-unknown-pragmas
+RPC_SHARED = cmos interp ide hdformat
+RPC_INTERP_OBJ = $(RPC_HOSTOBJ)/mach_a.o $(RPC_HOSTOBJ)/interp_a.o $(RPC_HOSTOBJ)/nogen.o $(RPC_HOSTOBJ)/main.o \
+	$(patsubst %,$(RPC_HOSTOBJ)/%.o,$(filter-out interp,$(RPC_SHARED)))
+
+$(RPC_HOSTOBJ)/%_a.o: src/rpc/%.c src/cpu.h
+	@mkdir -p $(RPC_HOSTOBJ)
+	$(HOSTCC) $(RPC_FLAGS) -DARM_INTERP_ALL -c $< -o $@
+
+$(RPC_HOSTOBJ)/%_a.o: src/%.c src/cpu.h src/appunit.h
+	@mkdir -p $(RPC_HOSTOBJ)
+	$(HOSTCC) $(RPC_FLAGS) -DARM_INTERP_ALL -c $< -o $@
+
+$(RPC_HOSTOBJ)/%.o: src/%.c src/cpu.h
+	@mkdir -p $(RPC_HOSTOBJ)
+	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
+
+$(RPC_HOSTOBJ)/%.o: src/rpc/%.c src/cpu.h
+	@mkdir -p $(RPC_HOSTOBJ)
+	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
+
+$(RPC_HOSTOBJ)/main.o: src/host/main.c src/cpu.h
+	@mkdir -p $(RPC_HOSTOBJ)
+	$(HOSTCC) $(RPC_FLAGS) -c $< -o $@
+
+build/archicast37-interp: $(RPC_INTERP_OBJ)
+	$(HOSTCC) -o $@ $^
 
 clean:
 	rm -rf build

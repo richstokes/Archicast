@@ -18,9 +18,23 @@
 #include "appunit.h"
 
 #define ROM_BASE 0x3800000u
+#ifdef MACH_RPC
+/* A 32-bit mode has a 32-bit PC: the kernel runs its start up code from a
+ * mapping of physical memory far above 64MB. So the PC keeps all its bits
+ * there, and the way out of run() travels beside it. */
+#define EXIT_SWI 1u
+#define EXIT_UNDEF 2u
+#define EXIT_POLL 3u
+static u32 exit_kind;
+#define LEAVE(pc, kind) do { exit_kind = (kind); return (pc); } while (0)
+#define PCM (__builtin_expect(C->m32, 0) ? 0xFFFFFFFCu : PC_MASK)
+#else
 #define EXIT_SWI (1u << 26)
 #define EXIT_UNDEF (2u << 26)
 #define EXIT_POLL (3u << 26)
+#define LEAVE(pc, kind) return (pc) | (kind)
+#define PCM PC_MASK
+#endif
 
 #ifdef ARM_INTERP_ALL
 #define LEAVES(pc) 0
@@ -29,14 +43,26 @@
 #endif
 
 const u8 *mach_code_page(u32 pc);
+#if defined(MACH_RPC) && !defined(__sh__)
+u32 arm_jumps[256], arm_jump_pos; /* the last taken branches, for a post mortem */
+u32 arm_last_pc;
+#define NOTE_PC() (arm_last_pc = pc)
+#else
+#define NOTE_PC()
+#endif
 
 #ifndef __sh__
 unsigned long long arm_insns;
 u32 arm_hist[0x80000 / 4]; /* RAM below 512KB, by address */
-u32 arm_hist_rom[0x200000 / 4]; /* and the 2MB ROM, for the all-interpreted build */
+#ifdef MACH_RPC
+#define HIST_ROM 0x400000u
+#else
+#define HIST_ROM 0x200000u
+#endif
+u32 arm_hist_rom[HIST_ROM / 4]; /* and the ROM, for the all-interpreted build */
 u32 arm_hist_rma[0x200000 / 4]; /* modules, from 0x1800000 */
 #define COUNT() (arm_insns++, pc < 0x80000 ? (void)arm_hist[pc >> 2]++ : \
-	pc - ROM_BASE < 0x200000u ? (void)arm_hist_rom[(pc - ROM_BASE) >> 2]++ : \
+	pc - ROM_BASE < HIST_ROM ? (void)arm_hist_rom[(pc - ROM_BASE) >> 2]++ : \
 	pc - 0x1800000u < 0x200000u ? (void)arm_hist_rma[(pc - 0x1800000u) >> 2]++ : (void)0)
 #elif defined(HW_LOG)
 u32 arm_insns; /* read by the heartbeat */
@@ -78,6 +104,10 @@ static inline int passes(u32 cond)
 /* r15 with the flags and mode, as mach.c's R15_FULL, but inline */
 static inline u32 r15_full(u32 pc)
 {
+#ifdef MACH_RPC
+	if (__builtin_expect(C->m32, 0))
+		return pc; /* a 32-bit mode: the status has its own register */
+#endif
 	return pc | (C->fn & 0x80000000u) | (C->fz ? 0 : 0x40000000u) |
 	       (C->fc << 29) | (C->fv << 28) | C->psr;
 }
@@ -85,13 +115,13 @@ static inline u32 r15_full(u32 pc)
 /* Rm or Rs: r15 carries the flags and mode */
 static inline u32 reg_psr(int n, u32 pc)
 {
-	return __builtin_expect(n == 15, 0) ? r15_full(pc & PC_MASK) : REG(n);
+	return __builtin_expect(n == 15, 0) ? r15_full(pc & PCM) : REG(n);
 }
 
 /* Rn: r15 is the bare PC */
 static inline u32 reg_pc(int n, u32 pc)
 {
-	return __builtin_expect(n == 15, 0) ? pc & PC_MASK : REG(n);
+	return __builtin_expect(n == 15, 0) ? pc & PCM : REG(n);
 }
 
 /* The shifted register operand of data processing and of LDR and STR */
@@ -156,7 +186,7 @@ static inline u32 shift_imm(u32 i, u32 m)
 		u32 base, offset; \
 		if (reg) { \
 			if (i & 0x10) \
-				return pc | EXIT_UNDEF; \
+				LEAVE(pc, EXIT_UNDEF); \
 			offset = shift_imm(i, reg_psr((int)(i & 15), pc + 8)); \
 		} else { \
 			offset = i & 0xFFF; \
@@ -204,7 +234,11 @@ static u32 run(u32 pc)
 		H16(dp_reg), H16(dp_reg), H16(dp_imm), H16(dp_imm),
 		LS16(0), LS16(0), LS16(1), LS16(1),
 		H16(block), H16(block), H16(branch), H16(branch_link),
+#ifdef MACH_RPC
+		H16(undef), H16(undef), H16(coproc), H16(swi),
+#else
 		H16(undef), H16(undef), H16(undef), H16(swi),
+#endif
 	};
 	/* Data processing ops by opcode and S bit, once the operand is worked out */
 	static const short dp_ops[32] = {
@@ -219,9 +253,13 @@ static u32 run(u32 pc)
 	int rd = 0, rn = 0;
 	for (;;) {
 		if (__builtin_expect(pc - code_lo >= code_span, 0)) {
+#ifdef MACH_RPC
+			const u8 *page = mach_code_page(pc);
+#else
 			const u8 *page = C->rt[PAGE_INDEX(pc)];
 			if (!page || pc >= ROM_BASE)
 				page = mach_code_page(pc);
+#endif
 			if (!page)
 				return pc; /* dispatch reports it */
 			code = (uintptr_t)page - (pc & ~PAGE_OFFSET);
@@ -235,6 +273,7 @@ static u32 run(u32 pc)
 		}
 		i = *(const u32 *)(code + pc);
 		COUNT();
+		NOTE_PC();
 decode:
 		if (__builtin_expect(i >> 28 != 14, 0) && !passes(i >> 28)) {
 			pc += 4;
@@ -317,7 +356,7 @@ block: { /* LDM and STM */
 					REG(rn) = wbv;
 				if (sbit)
 					psr_write(npc);
-				pc = npc & PC_MASK;
+				pc = npc & PCM;
 				goto jump;
 			}
 			if (wb && rn != 15 && (!(mask >> rn & 1) || (user_bank && rn >= 8)))
@@ -330,7 +369,7 @@ block: { /* LDM and STM */
 				if (!(m & 1))
 					continue;
 				if (r == 15)
-					v = r15_full((pc + 12) & PC_MASK);
+					v = r15_full((pc + 12) & PCM);
 				else if (user_bank && r >= 8)
 					v = usr_get(r);
 				else if (r == rn && !first && wb)
@@ -351,14 +390,14 @@ block: { /* LDM and STM */
 		continue;
 	}
 branch_link:
-		REG(14) = r15_full((pc + 4) & PC_MASK);
+		REG(14) = r15_full((pc + 4) & PCM);
 branch:
-		pc = (pc + 8 + (u32)((s32)(i << 8) >> 6)) & 0x3FFFFFFu;
+		pc = (pc + 8 + (u32)((s32)(i << 8) >> 6)) & (PCM | 3u);
 		goto jump;
 swi:
-		return pc | EXIT_SWI;
+		LEAVE(pc, EXIT_SWI);
 undef:
-		return pc | EXIT_UNDEF;
+		LEAVE(pc, EXIT_UNDEF);
 and_: r = a & b; goto dp_out;
 eor: r = a ^ b; goto dp_out;
 sub: r = a - b; goto dp_out;
@@ -371,10 +410,42 @@ orr: r = a | b; goto dp_out;
 mov: r = b; goto dp_out;
 bic: r = a & ~b; goto dp_out;
 mvn: r = ~b; goto dp_out;
+#ifdef MACH_RPC
+/* The test opcodes without S are the status register moves */
+tst: cmp:
+	if ((i & 0x0FBF0FFFu) == 0x010F0000u) {
+		REG(rd) = arm_mrs((i >> 22) & 1);
+		pc += 4;
+		continue;
+	}
+	LEAVE(pc, EXIT_UNDEF);
+teq: cmn:
+	if ((i & 0x0DB0F000u) == 0x0120F000u) {
+		arm_msr((i >> 22) & 1, b, (i >> 16) & 1);
+		pc += 4;
+		goto jump; /* the mode, and so the tables, may have changed */
+	}
+	LEAVE(pc, EXIT_UNDEF);
+coproc:
+	if ((i & 0x0F000F10u) == 0x0E000F10u && mach_privileged()) {
+		rd = (i >> 12) & 15;
+		if (i & (1u << 20)) {
+			r = cp15_read(i);
+			if (rd != 15)
+				REG(rd) = r;
+		} else {
+			cp15_write(i, reg_pc(rd, pc + 12));
+		}
+		pc += 4;
+		goto jump;
+	}
+	LEAVE(pc, EXIT_UNDEF);
+#else
 tst: r = a & b; goto test_out;
 teq: r = a ^ b; goto test_out;
 cmp: r = a - b; goto test_out;
 cmn: r = a + b; goto test_out;
+#endif
 and_s: r = a & b; goto logic_s;
 eor_s: r = a ^ b; goto logic_s;
 orr_s: r = a | b; goto logic_s;
@@ -449,7 +520,7 @@ logic_s:
 arith_s:
 	if (__builtin_expect(rd == 15, 0)) {
 		psr_write(r);
-		pc = r & PC_MASK;
+		pc = r & PCM;
 		goto jump;
 	}
 	C->fn = C->fz = r;
@@ -458,7 +529,7 @@ arith_s:
 	continue;
 dp_out:
 	if (__builtin_expect(rd == 15, 0)) {
-		pc = r & PC_MASK;
+		pc = r & PCM;
 		goto jump;
 	}
 	REG(rd) = r;
@@ -473,7 +544,9 @@ test_arith_s:
 		pc += 4;
 		continue;
 	}
+#ifndef MACH_RPC
 test_out:
+#endif
 	pc += 4;
 	if (rd == 15) { /* TEQP and friends */
 		psr_write(r);
@@ -519,7 +592,7 @@ ls_loaded:
 	rd = (i >> 12) & 15;
 ls_rd:
 	if (__builtin_expect(rd == 15, 0)) {
-		pc = r & PC_MASK;
+		pc = r & PCM;
 		goto jump;
 	}
 	REG(rd) = r;
@@ -536,13 +609,48 @@ mul_or_undef:
 			pc += 4;
 			continue;
 		}
-		return pc | EXIT_UNDEF;
+#ifdef MACH_RPC
+		if ((i & 0x0FB00FF0u) == 0x01000090u) { /* SWP and SWPB */
+			u32 at = REG((i >> 16) & 15), v = REG(i & 15), old;
+			C->cur = pc;
+			if (i & (1u << 22)) {
+				old = ld8i(at);
+				st8i(at, v);
+			} else {
+				old = ld32i(at);
+				st32i(at, v);
+			}
+			REG((i >> 12) & 15) = old;
+			pc += 4;
+			continue;
+		}
+		if ((i & 0x0F8000F0u) == 0x00800090u) { /* the long multiplies */
+			u32 m = REG(i & 15), s = REG((i >> 8) & 15);
+			int lo = (i >> 12) & 15, hi = (i >> 16) & 15;
+			uint64_t v = i & (1u << 22) ? (uint64_t)((int64_t)(s32)m * (s32)s) : (uint64_t)m * s;
+			if (i & (1u << 21))
+				v += (uint64_t)REG(hi) << 32 | REG(lo);
+			REG(lo) = (u32)v;
+			REG(hi) = (u32)(v >> 32);
+			if (i & (1u << 20)) {
+				C->fn = (u32)(v >> 32);
+				C->fz = v != 0;
+			}
+			pc += 4;
+			continue;
+		}
+#endif
+		LEAVE(pc, EXIT_UNDEF);
 jump:
+#if defined(MACH_RPC) && !defined(__sh__)
+		if (arm_jumps[(arm_jump_pos - 1) & 255] != pc && arm_jumps[(arm_jump_pos - 2) & 255] != pc)
+			arm_jumps[arm_jump_pos++ & 255] = pc; /* loops count once */
+#endif
 		code_span = 0;
 		if (LEAVES(pc))
 			return pc;
 		if (--C->budget < 0)
-			return pc | EXIT_POLL;
+			LEAVE(pc, EXIT_POLL);
 	}
 }
 
@@ -558,7 +666,11 @@ void arm_interp(u32 pc)
 #ifdef HW_PERF
 	uint64_t c0 = perf_cntr_count(PRFC0), e0 = perf_cntr_count(PRFC1);
 #endif
+#ifdef MACH_RPC
+	u32 next = (exit_kind = 0, run(pc)), r = exit_kind << 26;
+#else
 	u32 r = run(pc), next = r & 0x3FFFFFFu;
+#endif
 #ifdef HW_PERF
 	interp_cycles += (u32)(perf_cntr_count(PRFC0) - c0);
 	interp_events += (u32)(perf_cntr_count(PRFC1) - e0);

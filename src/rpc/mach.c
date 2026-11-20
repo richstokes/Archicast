@@ -1,0 +1,1400 @@
+/* Risc PC machine layer, for RISC OS 3.70 and 3.71: an ARM710 with its MMU,
+ * and native drivers behind the IOMD, VIDC20 and combo chip registers.
+ *
+ * The Archimedes layer is ../mach.c. They share the clock chip, the IDE
+ * drives, the interpreter and everything above the machine. What differs is
+ * the processor (32-bit modes, CP15, page tables the guest owns) and every
+ * chip on the board. */
+#ifdef __sh__
+#include <malloc.h>
+#endif
+#include <setjmp.h>
+#ifndef __sh__
+#include <stdio.h>
+#endif
+#include <stdlib.h>
+#include <string.h>
+#include "../cpu.h"
+#include "../net.h"
+
+#ifndef RAM_SIZE
+#define RAM_SIZE (8u * 1024 * 1024)
+#endif
+typedef uint16_t u16;
+#define ROM_SIZE (4u * 1024 * 1024)
+#define ROM_BASE 0x3800000u
+#define PAGE_BYTES (1u << PAGE_SHIFT)
+
+#define IRQA_FLYBACK 0x08
+#define IRQA_POR 0x10
+#define IRQA_T0 0x20
+#define IRQA_T1 0x40
+#define IRQB_IDE 0x02
+#define IRQB_KTX 0x40
+#define IRQB_KRX 0x80
+#define DMA_SOUND 0x10
+
+#define CTL_M 0x001u /* MMU on */
+#define CTL_P 0x010u /* exceptions enter 32-bit modes */
+#define CTL_S 0x100u
+#define CTL_R 0x200u
+
+cpu_t cpu_state;
+
+static u8 *ram, *rom;
+static jmp_buf run_env;
+
+/* --- processor ---
+ * RISC OS 3.7 runs in the 26-bit modes, as on an Archimedes, so r15 still
+ * carries the flags and the recompiler's model holds. The difference is that
+ * exceptions enter the 32-bit modes, where r15 is the bare PC and the old
+ * status is kept in an SPSR. The kernel drops back to 26-bit within a few
+ * instructions of each vector. */
+enum { BANK_USR, BANK_FIQ, BANK_IRQ, BANK_SVC, BANK_ABT, BANK_UND, BANKS };
+static u32 bank_sp[BANKS], bank_lr[BANKS], spsr[BANKS];
+static u32 mode5 = 3; /* M4-M0 */
+static int priv = 1;
+static tlb_t tlb[2][2][TLB_SLOTS]; /* user or privileged; read or write */
+
+static struct {
+	u32 control, ttb, dacr, fsr, far;
+} cp15;
+
+static int bank_of(u32 mode)
+{
+	switch (mode & 15) {
+	case 1: return BANK_FIQ;
+	case 2: return BANK_IRQ;
+	case 3: return BANK_SVC;
+	case 7: return BANK_ABT;
+	case 11: return BANK_UND;
+	}
+	return BANK_USR;
+}
+
+static void update_tables(void)
+{
+	C->rt = tlb[priv][0];
+	C->wt = tlb[priv][1];
+}
+
+static void set_mode(u32 mode)
+{
+	int from = bank_of(mode5), to = bank_of(mode), i;
+	if (from != to) {
+		bank_sp[from] = R(13);
+		bank_lr[from] = R(14);
+		if (from == BANK_FIQ) {
+			for (i = 8; i < 13; i++) {
+				cpu_state.fiq[i - 8] = R(i);
+				R(i) = cpu_state.usr[i - 8];
+			}
+		} else if (to == BANK_FIQ) {
+			for (i = 8; i < 13; i++) {
+				cpu_state.usr[i - 8] = R(i);
+				R(i) = cpu_state.fiq[i - 8];
+			}
+		}
+		R(13) = bank_sp[to];
+		R(14) = bank_lr[to];
+	}
+#ifdef MODE_TRACE
+	{
+		extern u32 arm_last_pc;
+		if (from != to)
+			plat_log("mode %02X -> %02X at pc=%08X\n", mode5, mode & 0x1F, arm_last_pc);
+	}
+#endif
+	mode5 = mode & 0x1F;
+	C->m32 = mode5 >> 4;
+	/* Abort and undefined count as SVC for the two bits kept in r15's place */
+	C->psr = (C->psr & (PSR_I | PSR_F)) | (to == BANK_USR ? 0 : to == BANK_FIQ ? 1 : to == BANK_IRQ ? 2 : 3);
+	priv = to != BANK_USR;
+	update_tables();
+}
+
+int mach_privileged(void)
+{
+	return priv;
+}
+
+static u32 flags_word(void)
+{
+	return (C->fn & 0x80000000u) | (C->fz ? 0 : 0x40000000u) | (C->fc << 29) | (C->fv << 28);
+}
+
+u32 R15_FULL(u32 pc)
+{
+	return C->m32 ? pc : pc | flags_word() | C->psr;
+}
+
+static void set_flags(u32 v)
+{
+	C->fn = v;
+	C->fz = v & 0x40000000u ? 0 : 1;
+	C->fc = (v >> 29) & 1;
+	C->fv = (v >> 28) & 1;
+}
+
+static u32 cpsr_get(void)
+{
+	return flags_word() | (C->psr & PSR_I ? 0x80 : 0) | (C->psr & PSR_F ? 0x40 : 0) | mode5;
+}
+
+static void cpsr_set(u32 v)
+{
+	set_flags(v);
+	C->psr = (C->psr & 3) | (v & 0x80 ? PSR_I : 0) | (v & 0x40 ? PSR_F : 0);
+	set_mode(cp15.control & CTL_P ? v & 0x1F : v & 3);
+	C->budget = 0; /* interrupts may just have been enabled */
+}
+
+/* The S forms that write r15: the PSR bits of the value in a 26-bit mode, the
+ * saved status in a 32-bit one */
+void psr_write(u32 v)
+{
+	if (C->m32) {
+		int bank = bank_of(mode5);
+		if (bank != BANK_USR)
+			cpsr_set(spsr[bank]);
+		return;
+	}
+	set_flags(v);
+	if (priv) {
+		C->psr = (C->psr & 3) | (v & (PSR_I | PSR_F));
+		set_mode(v & 3);
+	}
+	C->budget = 0;
+}
+
+u32 arm_mrs(int saved)
+{
+	return saved ? spsr[bank_of(mode5)] : cpsr_get();
+}
+
+void arm_msr(int saved, u32 v, int control)
+{
+	if (saved) {
+		u32 *s = &spsr[bank_of(mode5)];
+		*s = control ? v : (*s & 0x0FFFFFFFu) | (v & 0xF0000000u);
+	} else if (control && priv) {
+		cpsr_set(v);
+	} else {
+		set_flags(v);
+	}
+}
+
+u32 usr_get(int reg)
+{
+	int bank = bank_of(mode5);
+	if (bank == BANK_USR || (reg < 13 && bank != BANK_FIQ))
+		return R(reg);
+	return reg < 13 ? cpu_state.usr[reg - 8] : reg == 13 ? bank_sp[BANK_USR] : bank_lr[BANK_USR];
+}
+
+void usr_set(int reg, u32 value)
+{
+	int bank = bank_of(mode5);
+	if (bank == BANK_USR || (reg < 13 && bank != BANK_FIQ))
+		R(reg) = value;
+	else if (reg < 13)
+		cpu_state.usr[reg - 8] = value;
+	else if (reg == 13)
+		bank_sp[BANK_USR] = value;
+	else
+		bank_lr[BANK_USR] = value;
+}
+
+/* link is the bare address the handler returns through */
+static void take_exception(u32 mode, u32 link, u32 mask)
+{
+	if (cp15.control & CTL_P) {
+		u32 old = cpsr_get();
+		set_mode(0x10 | mode);
+		spsr[bank_of(mode5)] = old;
+		R(14) = link;
+	} else {
+		u32 saved = R15_FULL(link & PC_MASK);
+		set_mode(mode == 7 || mode == 11 ? 3 : mode);
+		R(14) = saved;
+	}
+	C->psr |= PSR_I | mask;
+}
+
+static struct { u32 pc, num, r0, r1, r2, mode; } swi_ring[64];
+static u32 swi_pos;
+u32 mach_peek(u32 addr);
+
+void swi_insn(u32 pc)
+{
+	u32 num = mach_peek(pc) & 0xFFFFFF;
+	swi_ring[swi_pos & 63].pc = pc;
+	swi_ring[swi_pos & 63].num = num;
+	swi_ring[swi_pos & 63].r0 = R(0);
+	swi_ring[swi_pos & 63].r1 = R(1);
+	swi_ring[swi_pos & 63].r2 = R(2);
+	swi_ring[swi_pos & 63].mode = mode5;
+	swi_pos++;
+#ifdef RPC_NET
+	if (((num & 0xFDFFFFu) & ~NET_SWI_MASK) == NET_SWI_BASE) {
+		C->cur = pc;
+		net_swi(num & NET_SWI_MASK);
+		C->fv = 0;
+		TAIL(dispatch(pc + 4));
+	}
+#endif
+	take_exception(3, pc + 4, 0);
+	TAIL(dispatch(8));
+}
+
+void undef_insn(u32 pc)
+{
+	static u32 count;
+	if (count++ < 8)
+		plat_log("undefined instruction %08X at pc=%07X mode=%02X\n", mach_peek(pc), pc, mode5);
+	take_exception(11, pc + 4, 0);
+	TAIL(dispatch(4));
+}
+
+static u32 abort_addr, abort_pc, abort_count;
+
+static void data_abort(u32 addr, u32 status)
+{
+	abort_addr = addr;
+	abort_pc = C->cur;
+	abort_count++;
+	if (abort_count <= 8)
+		plat_log("data abort at pc=%07X addr=%08X fsr=%02X mode=%02X\n", C->cur, addr, status, mode5);
+	cp15.far = addr;
+	cp15.fsr = status;
+	take_exception(7, C->cur + 8, 0);
+	longjmp(run_env, 0x10 + 1);
+}
+
+static void update_irq(void)
+{
+	C->budget = 0;
+}
+
+/* --- memory ---
+ * Physical: ROM from 0, mirrored to 16MB. I/O at 0x03000000. One bank of DRAM
+ * at 0x10000000, mirrored through its 64MB as an undersized SIMM is, which is
+ * how the kernel sizes it. There is no VRAM, so the screen lives in DRAM and
+ * IOMD's video DMA registers say where. */
+static u32 tlb_flushes;
+
+static void tlb_flush(void)
+{
+	int p, w, i;
+	for (p = 0; p < 2; p++)
+		for (w = 0; w < 2; w++)
+			for (i = 0; i < TLB_SLOTS; i++)
+				tlb[p][w][i].tag = TLB_NONE;
+	tlb_flushes++;
+}
+
+/* Host memory behind a physical page, or null for I/O and empty space */
+static u8 *phys_page(u32 phys, int write)
+{
+	if (phys < 0x01000000u)
+		return write ? 0 : rom + (phys & (ROM_SIZE - 1) & ~PAGE_OFFSET);
+	if (phys - 0x10000000u < 0x04000000u)
+		return ram + (phys & (RAM_SIZE - 1) & ~PAGE_OFFSET);
+	return 0;
+}
+
+static u32 phys_ld32(u32 phys)
+{
+	u8 *page = phys_page(phys, 0);
+	return page ? *(u32 *)(page + (phys & 0xFFCu)) : 0;
+}
+
+/* Walk the guest's page tables. Returns the physical address, or raises a data
+ * abort; with probe set a fault returns 0 and sets *fault instead. */
+static u32 translate(u32 addr, int write, int user, int probe, int *fault)
+{
+	u32 l1, l2, ap, domain, phys, status;
+	if (!(cp15.control & CTL_M))
+		return addr;
+	l1 = phys_ld32((cp15.ttb & 0xFFFFC000u) + ((addr >> 20) << 2));
+	domain = (l1 >> 5) & 15;
+	switch (l1 & 3) {
+	case 2:
+		ap = (l1 >> 10) & 3;
+		phys = (l1 & 0xFFF00000u) | (addr & 0xFFFFFu);
+		status = 0x0D;
+		break;
+	case 1:
+		l2 = phys_ld32((l1 & 0xFFFFFC00u) + (((addr >> 12) & 0xFF) << 2));
+		if ((l2 & 3) == 2) {
+			ap = (l2 >> (4 + ((addr >> 10) & 3) * 2)) & 3;
+			phys = (l2 & 0xFFFFF000u) | (addr & 0xFFFu);
+		} else if ((l2 & 3) == 1) {
+			ap = (l2 >> (4 + ((addr >> 14) & 3) * 2)) & 3;
+			phys = (l2 & 0xFFFF0000u) | (addr & 0xFFFFu);
+		} else {
+			status = 0x07 | (domain << 4);
+			goto failed;
+		}
+		status = 0x0F;
+		break;
+	default:
+		status = 0x05;
+		goto failed;
+	}
+	switch ((cp15.dacr >> (domain * 2)) & 3) {
+	case 1: {
+		int ok;
+		switch (ap) {
+		case 0: ok = !write && ((cp15.control & CTL_R) || ((cp15.control & CTL_S) && !user)); break;
+		case 1: ok = !user; break;
+		case 2: ok = !user || !write; break;
+		default: ok = 1; break;
+		}
+		if (!ok) {
+			status |= domain << 4;
+			goto failed;
+		}
+		break;
+	}
+	case 3:
+		break;
+	default:
+		status = (status == 0x0D ? 0x09 : 0x0B) | (domain << 4);
+		goto failed;
+	}
+	return phys;
+failed:
+	if (probe) {
+		*fault = 1;
+		return 0;
+	}
+	data_abort(addr, status);
+	return 0;
+}
+
+/* Find the page for an access and remember it. Null means I/O, at *phys. */
+static u8 *page_in(u32 addr, int write, int user, u32 *phys)
+{
+	u8 *page;
+	*phys = translate(addr, write, user, 0, 0);
+	page = phys_page(*phys, write);
+	if (page) {
+		tlb_t *e = TLB_SLOT(tlb[!user][write], addr);
+		e->tag = addr >> PAGE_SHIFT;
+		e->page = page;
+	}
+	return page;
+}
+
+static u32 io_read(u32 a, int word);
+static void io_write(u32 a, u32 v, int word);
+
+static u32 ld32_slow(u32 addr)
+{
+	u32 phys, v, s = (addr & 3) * 8;
+	u8 *page = page_in(addr, 0, !priv, &phys);
+	v = page ? *(u32 *)(page + (addr & 0xFFCu)) : io_read(phys & ~3u, 1);
+	return s ? (v >> s) | (v << (32 - s)) : v;
+}
+
+static u32 ld8_slow(u32 addr)
+{
+	u32 phys;
+	u8 *page = page_in(addr, 0, !priv, &phys);
+	return page ? page[addr & PAGE_OFFSET] : io_read(phys, 0) & 0xFF;
+}
+
+static void st32_slow(u32 addr, u32 v)
+{
+	u32 phys;
+	u8 *page = page_in(addr, 1, !priv, &phys);
+	if (page)
+		*(u32 *)(page + (addr & 0xFFCu)) = v;
+	else
+		io_write(phys & ~3u, v, 1);
+}
+
+static void st8_slow(u32 addr, u32 v)
+{
+	u32 phys;
+	u8 *page = page_in(addr, 1, !priv, &phys);
+	if (page)
+		page[addr & PAGE_OFFSET] = (u8)v;
+	else
+		io_write(phys, v & 0xFF, 0);
+}
+
+u32 ld32(u32 a)
+{
+	const tlb_t *e = TLB_SLOT(C->rt, a);
+	if (LIKELY(e->tag == a >> PAGE_SHIFT && !(a & 3)))
+		return *(u32 *)(e->page + (a & PAGE_OFFSET));
+	return ld32_slow(a);
+}
+
+u32 ld8(u32 a)
+{
+	const tlb_t *e = TLB_SLOT(C->rt, a);
+	if (LIKELY(e->tag == a >> PAGE_SHIFT))
+		return e->page[a & PAGE_OFFSET];
+	return ld8_slow(a);
+}
+
+void st32(u32 a, u32 v)
+{
+	const tlb_t *e = TLB_SLOT(C->wt, a);
+	if (LIKELY(e->tag == a >> PAGE_SHIFT))
+		*(u32 *)(e->page + (a & 0xFFCu)) = v;
+	else
+		st32_slow(a, v);
+}
+
+void st8(u32 a, u32 v)
+{
+	const tlb_t *e = TLB_SLOT(C->wt, a);
+	if (LIKELY(e->tag == a >> PAGE_SHIFT))
+		e->page[a & PAGE_OFFSET] = (u8)v;
+	else
+		st8_slow(a, v);
+}
+
+static const u8 slot_of[15] = {
+	SLOT(0), SLOT(1), SLOT(2), SLOT(3), SLOT(4), SLOT(5), SLOT(6), SLOT(7),
+	SLOT(8), SLOT(9), SLOT(10), SLOT(11), SLOT(12), SLOT(13), SLOT(14),
+};
+
+u32 ldm_regs(u32 a, u32 mask)
+{
+	int r;
+	for (r = 0; mask; r++, mask >>= 1)
+		if (mask & 1) {
+			C->s[slot_of[r]] = ld32(a);
+			a += 4;
+		}
+	return a;
+}
+
+void stm_regs(u32 a, u32 mask)
+{
+	int r;
+	for (r = 0; mask; r++, mask >>= 1)
+		if (mask & 1) {
+			st32(a, C->s[slot_of[r]]);
+			a += 4;
+		}
+}
+
+/* LDRT and friends: the access is checked as user mode would be */
+static int enter_user(u32 pc)
+{
+	int saved = priv;
+	C->cur = pc;
+	priv = 0;
+	update_tables();
+	return saved;
+}
+
+static void leave_user(int saved)
+{
+	priv = saved;
+	update_tables();
+}
+
+u32 ld32T(u32 a, u32 pc) { int s = enter_user(pc); u32 v = ld32(a); leave_user(s); return v; }
+u32 ld8T(u32 a, u32 pc) { int s = enter_user(pc); u32 v = ld8(a); leave_user(s); return v; }
+void st32T(u32 a, u32 v, u32 pc) { int s = enter_user(pc); st32(a, v); leave_user(s); }
+void st8T(u32 a, u32 v, u32 pc) { int s = enter_user(pc); st8(a, v); leave_user(s); }
+
+/* A data abort inside a T access longjmps past leave_user, so the tables are
+ * put right from the mode whenever an exception is taken: see set_mode. */
+
+/* Where the interpreter fetches from: the 4KB page holding pc, or null */
+const u8 *mach_code_page(u32 pc)
+{
+	const tlb_t *e = TLB_SLOT(tlb[1][0], pc);
+	int fault = 0;
+	u32 phys;
+	u8 *page;
+	if (e->tag == pc >> PAGE_SHIFT)
+		return e->page;
+	phys = translate(pc, 0, 0, 1, &fault);
+	if (fault)
+		return 0;
+	page = phys_page(phys, 0);
+	if (page) {
+		tlb_t *w = TLB_SLOT(tlb[1][0], pc);
+		w->tag = pc >> PAGE_SHIFT;
+		w->page = page;
+	}
+	return page;
+}
+
+u32 mach_peek(u32 addr)
+{
+	const u8 *page = mach_code_page(addr);
+	return page ? *(const u32 *)(page + (addr & 0xFFCu)) : 0;
+}
+
+/* --- CP15 --- */
+
+u32 cp15_read(u32 insn)
+{
+	switch ((insn >> 16) & 15) {
+	case 0: return 0x41007100u; /* ARM710 */
+	case 1: return cp15.control;
+	case 2: return cp15.ttb;
+	case 3: return cp15.dacr;
+	case 5: return cp15.fsr;
+	case 6: return cp15.far;
+	}
+	return 0;
+}
+
+void cp15_write(u32 insn, u32 v)
+{
+	switch ((insn >> 16) & 15) {
+	case 1:
+		if ((cp15.control ^ v) & (CTL_M | CTL_S | CTL_R))
+			tlb_flush();
+		cp15.control = v;
+		/* Without the 32-bit program space the 32-bit modes do not exist. The self
+		 * test relies on dropping back when it clears the bit. */
+		if (!(v & CTL_P) && C->m32)
+			set_mode(mode5 & 3);
+		break;
+	case 2:
+		cp15.ttb = v;
+		tlb_flush();
+		break;
+	case 3:
+		cp15.dacr = v;
+		tlb_flush();
+		break;
+	case 5: case 6: case 8: /* flush or purge the TLB */
+		tlb_flush();
+		break;
+	}
+}
+
+/* --- IOMD --- */
+
+static struct {
+	u8 ctrl, irqa, irqb, irqc, irqd, fiq, mska, mskb, mskc, mskd, mskf;
+	u8 romcr[2], refcr, susmode, clkctl, vidmux, dmamsk, dmarq;
+	u32 dramcr;
+	u32 latch[2], count[2], read[2];
+	u32 vidcur, vidend, vidstart, vidinit, vidcr, curscur, cursinit;
+	u16 mousex, mousey;
+	u8 iotcr, ectcr, dmaext, dmatcr;
+} iomd;
+
+static uint64_t last_us, next_frame_us, flyback_end_us;
+static int flyback;
+static uint64_t next_input_us;
+
+#define POLL_BUDGET 256
+
+static int irq_pending(void)
+{
+	return ((iomd.irqa | 0x80) & iomd.mska) || (iomd.irqb & iomd.mskb) ||
+	       (iomd.irqc & iomd.mskc) || (iomd.irqd & iomd.mskd) || (iomd.dmarq & iomd.dmamsk);
+}
+
+static int fiq_pending(void)
+{
+	return ((iomd.fiq | 0x80) & iomd.mskf) != 0;
+}
+
+/* The shared IDE driver names the Archimedes interrupt bit */
+void mach_irqb(u32 bits)
+{
+	if (bits & 0x08)
+		iomd.irqb |= IRQB_IDE;
+	update_irq();
+}
+
+void mach_irqb_clear(u32 bits)
+{
+	if (bits & 0x08)
+		iomd.irqb &= (u8)~IRQB_IDE;
+}
+
+void mach_fiq(u32 bits) { (void)bits; }
+void mach_fiq_clear(u32 bits) { (void)bits; }
+
+/* --- PS/2 keyboard ---
+ * The platform still reports keys by their Archimedes matrix position, so one
+ * table turns those into AT scan code set 2. 0xE0xx codes take the prefix. */
+static const u16 scancode[0x68] = {
+	0x76, 0x05, 0x06, 0x04, 0x0C, 0x03, 0x0B, 0x83, 0x0A, 0x01, 0x09, 0x78, 0x07, 0xE07C, 0x7E, 0xE17E,
+	0x0E, 0x16, 0x1E, 0x26, 0x25, 0x2E, 0x36, 0x3D, 0x3E, 0x46, 0x45, 0x4E, 0x55, 0x5D, 0x66, 0xE070,
+	0xE06C, 0xE07D, 0x77, 0xE04A, 0x7C, 0x5D, 0x0D, 0x15, 0x1D, 0x24, 0x2D, 0x2C, 0x35, 0x3C, 0x43, 0x44,
+	0x4D, 0x54, 0x5B, 0x5D, 0xE071, 0xE069, 0xE07A, 0x6C, 0x75, 0x7D, 0x7B, 0x14, 0x1C, 0x1B, 0x23, 0x2B,
+	0x34, 0x33, 0x3B, 0x42, 0x4B, 0x4C, 0x52, 0x5A, 0x6B, 0x73, 0x74, 0x79, 0x12, 0, 0x1A, 0x22,
+	0x21, 0x2A, 0x32, 0x31, 0x3A, 0x41, 0x49, 0x4A, 0x59, 0xE075, 0x69, 0x72, 0x7A, 0x58, 0x11, 0x29,
+	0xE011, 0xE014, 0xE06B, 0xE072, 0xE074, 0x70, 0x71, 0xE05A,
+};
+
+static struct {
+	u8 queue[64];
+	int head, tail;
+	u8 data, cr, command;
+	int rx_full, enabled, scanning;
+	uint64_t rx_at, tx_at;
+	int buttons;
+} kb;
+
+static void kb_send(u8 v)
+{
+	int next = (kb.tail + 1) % 64;
+	if (next == kb.head)
+		return;
+	kb.queue[kb.tail] = v;
+	kb.tail = next;
+}
+
+static void kb_write(u8 v)
+{
+	kb.tx_at = last_us + 500;
+	iomd.irqb &= (u8)~IRQB_KTX;
+	if (kb.command) { /* the argument of the last command */
+		kb.command = 0;
+		kb_send(0xFA);
+		return;
+	}
+	switch (v) {
+	case 0xFF:
+		kb.head = kb.tail = 0;
+		kb.scanning = 1;
+		kb_send(0xFA);
+		kb_send(0xAA);
+		break;
+	case 0xF2:
+		kb_send(0xFA);
+		kb_send(0xAB);
+		kb_send(0x83);
+		break;
+	case 0xED: case 0xF0: case 0xF3:
+		kb.command = v;
+		kb_send(0xFA);
+		break;
+	case 0xF4:
+		kb.scanning = 1;
+		kb_send(0xFA);
+		break;
+	case 0xF5:
+		kb.scanning = 0;
+		kb_send(0xFA);
+		break;
+	case 0xEE:
+		kb_send(0xEE);
+		break;
+	default:
+		kb_send(0xFA);
+		break;
+	}
+}
+
+static void kb_tick(uint64_t now)
+{
+	if (kb.tx_at && now >= kb.tx_at) {
+		kb.tx_at = 0;
+		iomd.irqb |= IRQB_KTX;
+	}
+	if (!kb.rx_full && kb.head != kb.tail && kb.enabled && now >= kb.rx_at) {
+		kb.data = kb.queue[kb.head];
+		kb.head = (kb.head + 1) % 64;
+		kb.rx_full = 1;
+		iomd.irqb |= IRQB_KRX;
+	}
+}
+
+void mach_key(int row, int col, int down)
+{
+	int code = row << 4 | col;
+	u16 scan;
+	if (row == 7) { /* mouse buttons have their own port here */
+		if (down)
+			kb.buttons |= 1 << col;
+		else
+			kb.buttons &= ~(1 << col);
+		return;
+	}
+	if (code >= 0x68 || !(scan = scancode[code]) || !kb.scanning)
+		return;
+	if (scan >> 8)
+		kb_send((u8)(scan >> 8));
+	if (!down)
+		kb_send(0xF0);
+	kb_send((u8)scan);
+}
+
+const u8 *mach_pad_map(void)
+{
+	return 0;
+}
+
+void mach_mouse(int dx, int dy, int buttons)
+{
+	iomd.mousex = (u16)(iomd.mousex + dx);
+	iomd.mousey = (u16)(iomd.mousey - dy);
+	kb.buttons = buttons;
+}
+
+/* --- VIDC20 --- */
+
+static struct {
+	u32 palette[256], border, cursor[3];
+	u32 pal_index;
+	u32 hdsr, hder, hcsr, vdsr, vder, vcsr, vcer, hcr, vcr;
+	u32 control, sound_freq, sound_ctrl, fsyn, ereg, dctl;
+	u8 stereo[8];
+} vidc;
+
+static void vidc_write(u32 v)
+{
+	u32 data = v & 0xFFFFFF;
+	switch (v >> 28) {
+	case 0:
+		vidc.palette[vidc.pal_index] = v & 0x0FFFFFFFu;
+		vidc.pal_index = (vidc.pal_index + 1) & 255;
+		return;
+	case 1:
+		vidc.pal_index = v & 255;
+		return;
+	case 4:
+		vidc.border = data;
+		return;
+	case 5: case 6: case 7:
+		vidc.cursor[(v >> 28) - 5] = data;
+		return;
+	}
+	switch (v >> 24) {
+	case 0x80: vidc.hcr = data & 0x3FFF; break;
+	case 0x83: vidc.hdsr = data & 0x3FFF; break;
+	case 0x84: vidc.hder = data & 0x3FFF; break;
+	case 0x86: vidc.hcsr = data & 0x3FFF; break;
+	case 0x90: vidc.vcr = data & 0x1FFF; break;
+	case 0x93: vidc.vdsr = data & 0x1FFF; break;
+	case 0x94: vidc.vder = data & 0x1FFF; break;
+	case 0x96: vidc.vcsr = data & 0x1FFF; break;
+	case 0x97: vidc.vcer = data & 0x1FFF; break;
+	case 0xA0: case 0xA1: case 0xA2: case 0xA3: case 0xA4: case 0xA5: case 0xA6: case 0xA7:
+		vidc.stereo[(v >> 24) & 7] = data & 7;
+		break;
+	case 0xB0: vidc.sound_freq = data & 0xFF; break;
+	case 0xB1: vidc.sound_ctrl = data & 0xFF; break;
+	case 0xC0: vidc.ereg = data; break;
+	case 0xD0: vidc.fsyn = data; break;
+	case 0xE0: vidc.control = data; break;
+	case 0xF0: vidc.dctl = data; break;
+	}
+}
+
+/* --- sound DMA ---
+ * IOMD plays two buffers in turn and interrupts for the next when it swaps. */
+static struct {
+	u32 cur[2], end[2];
+	u8 valid[2], enabled, playing, overrun, irq;
+	uint64_t next_us;
+} snd;
+static s16 sound_linear[256];
+
+static void sound_init(void)
+{
+	int v;
+	for (v = 0; v < 256; v++) {
+		int chord = v >> 5, point = (v >> 1) & 15;
+		int level = (1 << (chord + 4)) - (1 << 4) + (point << chord);
+		sound_linear[v] = (s16)(v & 1 ? -level : level);
+	}
+}
+
+static void sound_update_irq(void)
+{
+	if (snd.irq)
+		iomd.dmarq |= DMA_SOUND;
+	else
+		iomd.dmarq &= (u8)~DMA_SOUND;
+	update_irq();
+}
+
+static u32 sound_status(void)
+{
+	return (snd.overrun ? 4u : 0) | (snd.irq ? 2u : 0) | (snd.overrun ? !snd.playing : snd.playing);
+}
+
+#define SOUND_CHUNK 128
+
+/* Eight bit log samples through eight stereo positions in turn, as on VIDC1 */
+static void sound_output(const u8 *src, u32 bytes, u32 period)
+{
+	static const u8 left[8] = {0, 6, 5, 4, 3, 2, 1, 0};
+	static const u8 right[8] = {0, 0, 1, 2, 3, 4, 5, 6};
+	s16 out[SOUND_CHUNK * 2];
+	u32 group = 1, shift = 0, frames, f, i, n = 0, pos = 0;
+	while (1000000 / (period * group) > 30000 && group < 8) {
+		group *= 2;
+		shift++;
+	}
+	frames = bytes / group;
+	for (f = 0; f < frames; f++) {
+		s32 l = 0, r = 0;
+		for (i = 0; i < group; i++, pos++) {
+			s32 v = sound_linear[src[pos]];
+			u32 im = vidc.stereo[(pos + 1) & 7];
+			l += v * left[im];
+			r += v * right[im];
+		}
+		out[n * 2] = (s16)(l >> shift);
+		out[n * 2 + 1] = (s16)(r >> shift);
+		if (++n == SOUND_CHUNK) {
+			plat_sound(out, (int)n, (int)(1000000 / (period * group)));
+			n = 0;
+		}
+	}
+	if (n)
+		plat_sound(out, (int)n, (int)(1000000 / (period * group)));
+}
+
+static void sound_tick(uint64_t now)
+{
+	u32 period = vidc.sound_freq + 2, bytes = 208, other;
+	if (!snd.enabled || now < snd.next_us)
+		return;
+	other = !snd.playing;
+	if (snd.valid[other]) {
+		u32 start = snd.cur[other] & 0x1FFFFFF0u, last = snd.end[other] & 0xFF0u;
+		snd.valid[snd.playing] = 0;
+		snd.playing = (u8)other;
+		snd.overrun = 0;
+		bytes = last - (start & 0xFF0u) + 16;
+		if (bytes > 4096)
+			bytes = 4096;
+		if ((start & (RAM_SIZE - 1)) + bytes <= RAM_SIZE && !(vidc.sound_ctrl & 2))
+			sound_output(ram + (start & (RAM_SIZE - 1)), bytes, period);
+	} else {
+		snd.overrun = 1;
+	}
+	snd.irq = 1;
+	sound_update_irq();
+	snd.next_us += (uint64_t)bytes * period;
+	if (snd.next_us < now)
+		snd.next_us = now + (uint64_t)bytes * period;
+}
+
+static void sound_write(u32 reg, u32 v)
+{
+	switch (reg) {
+	case 0x180: snd.cur[0] = v; break;
+	case 0x188: snd.cur[1] = v; break;
+	case 0x184: case 0x18C: {
+		int n = reg == 0x18C;
+		snd.end[n] = v;
+		snd.valid[n] = 1;
+		if (snd.overrun) {
+			/* The one just given plays now, and the other is wanted next */
+			snd.overrun = 0;
+			snd.playing = (u8)n;
+			snd.valid[n] = 0;
+			snd.irq = 1;
+		} else {
+			snd.irq = 0;
+		}
+		sound_update_irq();
+		break;
+	}
+	case 0x190:
+		if (v & 0x80) {
+			snd.valid[0] = snd.valid[1] = 0;
+			snd.playing = 0;
+			snd.overrun = 1;
+			snd.irq = 1;
+		}
+		snd.enabled = !!(v & 0x20);
+		if (snd.enabled && !snd.next_us)
+			snd.next_us = last_us;
+		if (!snd.enabled)
+			snd.next_us = 0;
+		sound_update_irq();
+		break;
+	}
+}
+
+/* --- IOMD registers --- */
+
+static void timer_load(int n)
+{
+	iomd.count[n] = iomd.latch[n] ? iomd.latch[n] : 0x10000;
+}
+
+#ifdef IO_TRACE
+#define IOLOG(...) plat_log(__VA_ARGS__)
+#else
+#define IOLOG(...) ((void)0)
+#endif
+
+static void iomd_write(u32 a, u32 v)
+{
+	u32 reg = a & 0x1FC;
+	v &= reg >= 0x80 ? 0xFFFFFFFFu : 0xFF;
+	switch (reg) {
+	case 0x00:
+		cmos_i2c((int)(v & 2), (int)(v & 1), last_us);
+		iomd.ctrl = (u8)(v & 0x7C);
+		break;
+	case 0x04: kb_write((u8)v); break;
+	case 0x08:
+		kb.enabled = !!(v & 8);
+		kb.cr = (u8)v;
+		break;
+	case 0x14: iomd.irqa &= (u8)~v; break;
+	case 0x18: iomd.mska = (u8)v; break;
+	case 0x1C: iomd.susmode = (u8)v; break;
+	case 0x28: iomd.mskb = (u8)v; break;
+	case 0x38: iomd.mskf = (u8)v; break;
+	case 0x3C: iomd.clkctl = (u8)v; break;
+	case 0x40: case 0x50:
+		iomd.latch[(a >> 4) & 1] = (iomd.latch[(a >> 4) & 1] & 0xFF00) | v;
+		break;
+	case 0x44: case 0x54:
+		iomd.latch[(a >> 4) & 1] = (iomd.latch[(a >> 4) & 1] & 0xFF) | (v << 8);
+		break;
+	case 0x48: case 0x58: timer_load((a >> 4) & 1); break;
+	case 0x4C: case 0x5C:
+		iomd.read[(a >> 4) & 1] = iomd.count[(a >> 4) & 1] & 0xFFFF;
+		break;
+	case 0x68: iomd.mskc = (u8)v; break;
+	case 0x6C: iomd.vidmux = (u8)v; break;
+	case 0x78: iomd.mskd = (u8)v; break;
+	case 0x80: iomd.romcr[0] = (u8)v; break;
+	case 0x84: iomd.romcr[1] = (u8)v; break;
+	case 0x88: iomd.dramcr = v & 0xFF; break;
+	case 0x8C: iomd.refcr = (u8)v; break;
+	case 0xA0: iomd.mousex = (u16)v; break;
+	case 0xA4: iomd.mousey = (u16)v; break;
+	case 0xC0: iomd.dmatcr = (u8)v; break;
+	case 0xC4: iomd.iotcr = (u8)v; break;
+	case 0xC8: iomd.ectcr = (u8)v; break;
+	case 0xCC: iomd.dmaext = (u8)v; break;
+	case 0x180: case 0x184: case 0x188: case 0x18C: case 0x190:
+		sound_write(reg, v);
+		break;
+	case 0x1C0: iomd.curscur = v; break;
+	case 0x1C4: iomd.cursinit = v; break;
+	case 0x1D0: iomd.vidcur = v; break;
+	case 0x1D4: iomd.vidend = v; break;
+	case 0x1D8: iomd.vidstart = v; break;
+	case 0x1DC: iomd.vidinit = v; break;
+	case 0x1E0: iomd.vidcr = v; break;
+	case 0x1F8: iomd.dmamsk = (u8)v; break;
+	default:
+		IOLOG("iomd write %03X=%08X\n", reg, v);
+		break;
+	}
+	update_irq();
+}
+
+static u32 iomd_read(u32 a)
+{
+	u32 reg = a & 0x1FC, v;
+	switch (reg) {
+	case 0x00:
+		return (cmos_scl() ? 2u : 0) | (cmos_sda() ? 1u : 0) | (flyback ? 0x80u : 0) | iomd.ctrl | 0x40;
+	case 0x04:
+		v = kb.data;
+		kb.rx_full = 0;
+		kb.rx_at = last_us + 1000;
+		iomd.irqb &= (u8)~IRQB_KRX;
+		return v;
+	case 0x08:
+		return 0x03u | (kb.enabled ? 0x08u : 0) | (kb.rx_full ? 0x20u : 0) | (kb.tx_at ? 0 : 0x80u);
+	case 0x0C: return 0xFF;
+	case 0x10: return iomd.irqa | 0x80u;
+	case 0x14: return (iomd.irqa | 0x80u) & iomd.mska;
+	case 0x18: return iomd.mska;
+	case 0x1C: return iomd.susmode;
+	case 0x20: return iomd.irqb;
+	case 0x24: return iomd.irqb & iomd.mskb;
+	case 0x28: return iomd.mskb;
+	case 0x30: return iomd.fiq | 0x80u;
+	case 0x34: return (iomd.fiq | 0x80u) & iomd.mskf;
+	case 0x38: return iomd.mskf;
+	case 0x3C: return iomd.clkctl;
+	case 0x40: case 0x50: return iomd.read[(a >> 4) & 1] & 0xFF;
+	case 0x44: case 0x54: return iomd.read[(a >> 4) & 1] >> 8;
+	case 0x60: return iomd.irqc;
+	case 0x64: return iomd.irqc & iomd.mskc;
+	case 0x68: return iomd.mskc;
+	case 0x6C: return iomd.vidmux;
+	case 0x70: return iomd.irqd;
+	case 0x74: return iomd.irqd & iomd.mskd;
+	case 0x78: return iomd.mskd;
+	case 0x80: return iomd.romcr[0];
+	case 0x84: return iomd.romcr[1];
+	case 0x88: return iomd.dramcr;
+	case 0x8C: return iomd.refcr;
+	case 0x94: return 0xE7; /* IOMD, as in a Risc PC */
+	case 0x98: return 0xD4;
+	case 0x9C: return 0;
+	case 0xA0: return iomd.mousex;
+	case 0xA4: return iomd.mousey;
+	case 0xC0: return iomd.dmatcr;
+	case 0xC4: return iomd.iotcr;
+	case 0xC8: return iomd.ectcr;
+	case 0xCC: return iomd.dmaext;
+	case 0x180: return snd.cur[0];
+	case 0x184: return snd.end[0];
+	case 0x188: return snd.cur[1];
+	case 0x18C: return snd.end[1];
+	case 0x190: return snd.enabled ? 0x20 : 0;
+	case 0x194: return sound_status();
+	case 0x1C0: return iomd.curscur;
+	case 0x1C4: return iomd.cursinit;
+	case 0x1D0: return iomd.vidcur;
+	case 0x1D4: return iomd.vidend;
+	case 0x1D8: return iomd.vidstart;
+	case 0x1DC: return iomd.vidinit;
+	case 0x1E0: return iomd.vidcr | 0x50;
+	case 0x1F0: return iomd.dmarq;
+	case 0x1F4: return iomd.dmarq & iomd.dmamsk;
+	case 0x1F8: return iomd.dmamsk;
+	}
+	IOLOG("iomd read %03X\n", reg);
+	return 0;
+}
+
+/* --- bus --- */
+
+static u32 io_read(u32 a, int word)
+{
+	if (a - 0x03200000u < 0x10000u)
+		return iomd_read(a);
+	if (ide_owns(a))
+		return ide_read(a, word);
+	if ((a & 0xFFFF0000u) == 0x03310000u) /* mouse buttons, active low */
+		return 0x8F | (kb.buttons & 1 ? 0 : 0x40) | (kb.buttons & 2 ? 0 : 0x20) | (kb.buttons & 4 ? 0 : 0x10);
+	IOLOG("io read %08X pc=%07X\n", a, C->cur);
+	return word ? 0xFFFFFFFFu : 0xFF;
+}
+
+static void io_write(u32 a, u32 v, int word)
+{
+	if (a - 0x03200000u < 0x10000u) {
+		iomd_write(a, v);
+	} else if (a - 0x03400000u < 0x00200000u) {
+		vidc_write(v);
+	} else if (ide_owns(a)) {
+		ide_write(a, word ? v & 0xFFFF : v, word);
+	} else {
+		IOLOG("io write %08X=%08X pc=%07X\n", a, v, C->cur);
+	}
+}
+
+/* --- control flow --- */
+
+#ifdef ARM_INTERP
+void arm_interp(u32 pc);
+#endif
+u32 mach_miss_pc;
+
+static void prefetch_abort(u32 pc)
+{
+	static u32 count;
+	if (count++ < 8)
+		plat_log("prefetch abort at pc=%07X r14=%08X mode=%02X\n", pc, R(14), mode5);
+#ifndef __sh__
+	if (getenv("DREAM_ABORT_STOP"))
+		plat_fatal("stopping at the first prefetch abort\n");
+#endif
+	cp15.far = pc;
+	take_exception(7, pc + 4, 0);
+	TAIL(dispatch(0x0C));
+}
+
+static block_fn table_find(const block_t *table, u32 mask, u32 key)
+{
+	u32 slot = ((key >> 2) * 2654435761u) >> 8 & mask;
+	for (;; slot = (slot + 1) & mask) {
+		const block_t *b = &table[slot];
+		if (!b->fn)
+			return 0;
+		if (b->key == key)
+			return b->fn;
+	}
+}
+
+/* Recompiled blocks are keyed by ROM address. Before the kernel turns the MMU
+ * on it runs from the ROM's image at zero, which is the same code. */
+static block_fn find_block(u32 pc)
+{
+	if (!mach_code_page(pc))
+		return prefetch_abort;
+#ifndef ARM_INTERP_ALL
+	if (block_table_mask) {
+		block_fn fn = 0;
+		if (pc - ROM_BASE < ROM_SIZE)
+			fn = table_find(block_table, block_table_mask, pc);
+		else if (pc < ROM_SIZE && !(cp15.control & CTL_M))
+			fn = table_find(block_table, block_table_mask, ROM_BASE + pc);
+		if (fn)
+			return fn;
+	}
+#endif
+#ifdef ARM_INTERP
+	return arm_interp;
+#else
+	mach_miss_pc = pc;
+	plat_fatal("no native code for pc=%07X word=%08X\n", pc, mach_peek(pc));
+	return 0;
+#endif
+}
+
+static u32 jump_ring[32], jump_pos;
+
+void dispatch(u32 pc)
+{
+	jump_ring[jump_pos++ & 31] = pc;
+	if (--C->budget < 0)
+		TAIL(mach_poll(pc));
+	TAIL(find_block(pc)(pc));
+}
+
+/* Screen memory is in DRAM, so IOMD's addresses are offsets into it */
+static u32 present(void)
+{
+	static const u8 depth[8] = {1, 2, 4, 8, 16, 16, 32, 32};
+	screen_t s;
+	memset(&s, 0, sizeof(s));
+	s.vidc20 = 1;
+	s.width = (int)vidc.hder - (int)vidc.hdsr;
+	s.height = (int)vidc.vder - (int)vidc.vdsr;
+	s.bpp = depth[(vidc.control >> 5) & 7];
+	s.ram = ram;
+	s.ram_size = RAM_SIZE;
+	s.start = iomd.vidinit & (RAM_SIZE - 1) & ~15u;
+	s.base = iomd.vidstart & (RAM_SIZE - 1) & ~15u;
+	s.end = (iomd.vidend & (RAM_SIZE - 1) & ~15u) + 16;
+	s.palette = s.palette2 = vidc.palette;
+	s.split_line = -1;
+	s.cursor_palette[0] = vidc.cursor[0];
+	s.cursor_palette[1] = vidc.cursor[1];
+	s.cursor_palette[2] = vidc.cursor[2];
+	s.cursor_addr = iomd.cursinit & (RAM_SIZE - 1);
+	s.cursor_x = (int)vidc.hcsr - (int)vidc.hdsr;
+	s.cursor_y = (int)vidc.vcsr - (int)vidc.vdsr;
+	s.cursor_h = (int)vidc.vcer - (int)vidc.vcsr;
+	if (s.width <= 0 || s.height <= 0 || s.width > 1024 || s.height > 768)
+		s.width = s.height = 0;
+	return plat_frame(&s);
+}
+
+/* Timer 0 periods one step went past, handed over one per poll: see the same
+ * thing in ../mach.c, which has the history. */
+static u32 t0_owed;
+
+void mach_clock_read(void)
+{
+	t0_owed = 0;
+}
+
+static void step_timer(int n, u32 ticks)
+{
+	u32 period = iomd.latch[n] ? iomd.latch[n] + 1 : 0x10001;
+	if (ticks >= period) {
+		if (n == 0 && period >= 2000 && (t0_owed += ticks / period) > 6000)
+			t0_owed = 6000;
+		ticks %= period;
+	}
+	if (iomd.count[n] >= ticks) {
+		iomd.count[n] -= ticks;
+		if (ticks == 0 || iomd.count[n])
+			return;
+	} else {
+		iomd.count[n] = period - (ticks - iomd.count[n]);
+	}
+	iomd.irqa |= n ? IRQA_T1 : IRQA_T0;
+}
+
+static void machine_tick(void)
+{
+	uint64_t now = plat_time_us();
+	u32 delta = (u32)(now - last_us), took;
+	last_us = now;
+	step_timer(0, delta * 2);
+	step_timer(1, delta * 2);
+	if (t0_owed && !(iomd.irqa & IRQA_T0)) {
+		t0_owed--;
+		iomd.irqa |= IRQA_T0;
+	}
+	if (now >= next_frame_us) {
+		next_frame_us = now + 20000;
+		flyback_end_us = now + 2000;
+		flyback = 1;
+		iomd.irqa |= IRQA_FLYBACK;
+		took = present();
+		if (took) {
+			step_timer(0, took * 2);
+			now += took;
+			last_us = now;
+			if (next_frame_us < now + 16400)
+				next_frame_us = now + 16400;
+			flyback_end_us = now + 2000;
+		}
+	} else if (flyback && now >= flyback_end_us) {
+		flyback = 0;
+	}
+	sound_tick(now);
+	ide_tick(now);
+	kb_tick(now);
+	if (now >= next_input_us) {
+		next_input_us = now + 10000;
+		plat_poll_input();
+	}
+}
+
+u32 mach_pc_ring[256];
+u32 mach_pc_pos;
+
+void mach_poll(u32 pc)
+{
+#ifndef __sh__
+	static u32 limit, checked;
+	if (!checked++)
+		limit = getenv("DREAM_POLLS") ? (u32)atoi(getenv("DREAM_POLLS")) : 0;
+	if (limit && mach_pc_pos >= limit)
+		plat_fatal("stopped after %u polls at pc=%07X\n", limit, pc);
+#endif
+	mach_pc_ring[mach_pc_pos++ & 255] = pc;
+	C->budget = POLL_BUDGET;
+	machine_tick();
+	if (fiq_pending() && !(C->psr & PSR_F)) {
+		take_exception(1, pc + 4, PSR_F);
+		pc = 0x1C;
+	} else if (irq_pending() && !(C->psr & PSR_I)) {
+		take_exception(2, pc + 4, 0);
+		pc = 0x18;
+	}
+	TAIL(find_block(pc)(pc));
+}
+
+void mach_dump(void)
+{
+	u32 i;
+	plat_log("aborts %u, last addr=%08X pc=%07X fsr=%02X; tlb flushes %u\n", abort_count, abort_addr,
+		abort_pc, cp15.fsr, tlb_flushes);
+	plat_log("mode=%02X psr=%08X control=%08X ttb=%08X dacr=%08X\n", mode5, cpsr_get(), cp15.control,
+		cp15.ttb, cp15.dacr);
+	for (i = 0; i < 15; i++)
+		plat_log("r%u=%08X ", i, R(i));
+	plat_log("\njumps:");
+	for (i = jump_pos > 32 ? jump_pos - 32 : 0; i < jump_pos; i++)
+		plat_log(" %07X", jump_ring[i & 31]);
+	plat_log("\n");
+#if defined(ARM_INTERP) && !defined(__sh__)
+	{
+		extern u32 arm_jumps[256], arm_jump_pos;
+		plat_log("interpreter branches:");
+		for (i = arm_jump_pos > 96 ? arm_jump_pos - 96 : 0; i < arm_jump_pos; i++)
+			plat_log(" %07X", arm_jumps[i & 255]);
+		plat_log("\n");
+	}
+#endif
+	for (i = swi_pos > 24 ? swi_pos - 24 : 0; i < swi_pos; i++)
+		plat_log("swi %07X m%02X %06X r0=%08X r1=%08X r2=%08X\n", swi_ring[i & 63].pc,
+			swi_ring[i & 63].mode, swi_ring[i & 63].num, swi_ring[i & 63].r0,
+			swi_ring[i & 63].r1, swi_ring[i & 63].r2);
+	plat_log("IOMD irqa=%02X mska=%02X irqb=%02X mskb=%02X dmarq=%02X dmamsk=%02X vidinit=%08X vidcr=%08X\n",
+		iomd.irqa, iomd.mska, iomd.irqb, iomd.mskb, iomd.dmarq, iomd.dmamsk, iomd.vidinit, iomd.vidcr);
+	plat_log("palette %07X %07X %07X %07X border %06X; vidstart=%08X vidend=%08X\n", vidc.palette[0],
+		vidc.palette[1], vidc.palette[2], vidc.palette[3], vidc.border, iomd.vidstart, iomd.vidend);
+	plat_log("VIDC control=%06X h %u-%u v %u-%u; kb scanning=%d enabled=%d queued=%d\n", vidc.control,
+		vidc.hdsr, vidc.hder, vidc.vdsr, vidc.vder, kb.scanning, kb.enabled, (kb.tail - kb.head) & 63);
+}
+
+/* Checksum of the visible screen memory, comparable between platforms */
+u32 mach_screen_sum(const screen_t *s)
+{
+	u32 size = (u32)(s->width * s->bpp / 8) * (u32)s->height, sum = 2166136261u, i;
+	for (i = 0; i < size && s->start + i < RAM_SIZE; i++)
+		sum = (sum ^ s->ram[s->start + i]) * 16777619u;
+	return sum;
+}
+
+const u8 *mach_cmos(void)
+{
+	return cmos_ram();
+}
+
+u32 mach_polls(void)
+{
+	return mach_pc_pos;
+}
+
+u32 mach_rom_misses(void)
+{
+	return 0;
+}
+
+u32 mach_overlay_loads(void)
+{
+	return 0;
+}
+
+void mach_stop(void)
+{
+	longjmp(run_env, 1);
+}
+
+void mach_init(const u8 *cmos_image)
+{
+	u32 page;
+	int i;
+#ifdef CPU_BASE_REG
+	C = &cpu_state;
+#endif
+	ram = malloc(RAM_SIZE);
+	rom = malloc(ROM_SIZE);
+	if (!ram || !rom)
+		plat_fatal("cannot allocate memory\n");
+	memset(ram, 0, RAM_SIZE);
+	for (page = 0; page < ROM_SIZE / 0x8000; page++)
+		plat_rom_read(page, rom + page * 0x8000);
+	for (i = 0; i < HD_UNITS; i++) {
+		u32 sectors = plat_hd_sectors(i);
+		if (!sectors)
+			break;
+		ide_init(i, sectors, plat_hd_writable(i) ? "Dreamcast SD" : "Archicast archive");
+	}
+	sound_init();
+	memset(&cpu_state, 0, sizeof(cpu_state));
+	cpu_state.psr = PSR_I | PSR_F | MODE_SVC;
+	cpu_state.fz = 1;
+	mode5 = 3;
+	priv = 1;
+	tlb_flush();
+	update_tables();
+	iomd.irqa = IRQA_POR;
+	iomd.irqb = IRQB_KTX;
+	snd.overrun = snd.irq = 1;
+	last_us = plat_time_us();
+	next_frame_us = last_us + 20000;
+	cmos_init(cmos_image, last_us);
+	cmos_log_clock();
+}
+
+void mach_run(u32 start_pc)
+{
+	int code = setjmp(run_env);
+	if (code == 1)
+		return;
+	/* An abort can leave a user-checked access half done */
+	priv = bank_of(mode5) != BANK_USR;
+	update_tables();
+	dispatch(code ? (u32)code - 1 : start_pc);
+}
+
+/* No floppy drive is fitted, so the disc save in the harness has nothing to do */
+int fdc_present(void) { return 0; }
+void fdc_copy_sector(int index, u8 *dest) { (void)index; (void)dest; }

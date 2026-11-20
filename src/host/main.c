@@ -1,9 +1,11 @@
 /* Development harness: runs the recompiled ROM on the Mac with deterministic
  * time and writes PPM screenshots. Not part of the Dreamcast build. */
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "../cpu.h"
 
 static uint64_t virtual_us;
@@ -92,11 +94,13 @@ static void write_shot(void)
 			if (s->bpp == 8)
 				e = (e & 0x737) | ((v & 0x10) >> 1) | ((v & 0x60) << 1) | ((v & 0x80) << 4);
 			u32 c = rgb(e);
+			if (s->vidc20)
+				c = s->palette[v & 255] & 0xFFFFFF;
 			int cx = x - s->cursor_x, cy = y - s->cursor_y;
 			if (cx >= 0 && cx < 32 && cy >= 0 && cy < s->cursor_h) {
 				u32 p = (s->ram[s->cursor_addr + (u32)cy * 8 + (u32)(cx >> 2)] >> ((cx & 3) * 2)) & 3;
 				if (p)
-					c = rgb(s->cursor_palette[p - 1]);
+					c = s->vidc20 ? s->cursor_palette[p - 1] & 0xFFFFFF : rgb(s->cursor_palette[p - 1]);
 			}
 			putc(c & 255, f);
 			putc((c >> 8) & 255, f);
@@ -401,6 +405,14 @@ const ov_header_t *plat_overlay_load(int unit)
 	return ov_headers[unit];
 }
 
+/* DREAM_WATCHDOG=n stops a run after n real seconds, with the usual dump, for
+ * finding a loop that never polls */
+static void watchdog(int sig)
+{
+	(void)sig;
+	plat_fatal("watchdog\n");
+}
+
 static u8 *read_file(const char *path, size_t want, u8 *dest)
 {
 	FILE *f = fopen(path, "rb");
@@ -432,6 +444,10 @@ int main(int argc, char **argv)
 	if (getenv("DREAM_REPLAY")) {
 		replay = fopen(getenv("DREAM_REPLAY"), "r");
 		replay_read();
+	}
+	if (getenv("DREAM_WATCHDOG")) {
+		signal(SIGALRM, watchdog);
+		alarm((unsigned)atoi(getenv("DREAM_WATCHDOG")));
 	}
 	mach_init(cmos);
 	mach_run(0);

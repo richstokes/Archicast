@@ -30,8 +30,13 @@ typedef struct {
 	};
 	u32 cur;            /* PC reported if a memory access aborts */
 	u32 psr;            /* I, F and mode bits in their R15 positions */
+#ifdef MACH_RPC
+	struct tlb *rt, *wt; /* translation caches for the current privilege */
+#else
 	u8 **rt, **wt;      /* page tables for the current privilege */
+#endif
 	u32 usr[7], fiq[7], irq[2], svc[2]; /* banked r8-r14 */
+	u32 m32;            /* Risc PC only: in a 32-bit mode, where r15 is the bare PC */
 } cpu_t;
 
 #define SLOT(n) ((n) < 8 ? (n) : (n) < 12 ? (n) + 8 : (n) - 4)
@@ -104,10 +109,40 @@ u32 ld8T(u32 addr, u32 pc);
 void st32T(u32 addr, u32 value, u32 pc);
 void st8T(u32 addr, u32 value, u32 pc);
 
+#define LIKELY(x) __builtin_expect(!!(x), 1)
+#ifdef MACH_RPC
+/* Risc PC (RISC OS 3.5 to 3.7): 4KB pages behind an ARM MMU, so the tables are a
+ * direct-mapped cache of translations, filled from the guest's own page tables.
+ * A slot holds the page it maps or TLB_NONE, and page is the host memory. */
+#define PAGE_SHIFT 12
+#define PAGE_OFFSET 0xFFFu
+#define TLB_SLOTS 1024
+#define TLB_NONE 0xFFFFFFFFu
+typedef struct tlb { u32 tag; u8 *page; } tlb_t;
+typedef tlb_t *mem_table_t;
+#define TLB_SLOT(table, a) (&(table)[((a) >> PAGE_SHIFT) & (TLB_SLOTS - 1)])
+static inline u8 *mem_page(mem_table_t table, u32 a)
+{
+	const tlb_t *e = TLB_SLOT(table, a);
+	return LIKELY(e->tag == a >> PAGE_SHIFT) ? e->page : 0;
+}
+#define ADDR_HIGH 0u /* data addresses are 32 bits wide */
+u32 arm_mrs(int spsr);
+void arm_msr(int spsr, u32 value, int control);
+u32 cp15_read(u32 insn);
+void cp15_write(u32 insn, u32 value);
+int mach_privileged(void);
+#else
 #define PAGE_SHIFT 15
 #define PAGE_OFFSET 0x7FFFu
 #define PAGE_INDEX(a) (((a) >> PAGE_SHIFT) & 0x7FF)
-#define LIKELY(x) __builtin_expect(!!(x), 1)
+typedef u8 **mem_table_t;
+static inline u8 *mem_page(mem_table_t table, u32 a)
+{
+	return table[PAGE_INDEX(a)];
+}
+#define ADDR_HIGH 0xFC000000u /* a 26-bit address bus */
+#endif
 
 static inline u32 shift_r(int kind, u32 v, u32 s)
 {
@@ -148,6 +183,7 @@ typedef struct {
 	int width, height, bpp;
 	const u8 *ram;
 	u32 ram_size, start, base, end; /* physical byte offsets; wraps end to base */
+	int vidc20;                      /* palettes are 256 entries of 0x00BBGGRR, not VIDC1's */
 	const u32 *palette;              /* VIDC 13-bit entries; 16 logical + border */
 	const u32 *palette2;             /* in force from split_line down, if that is not -1 */
 	int split_line;
@@ -161,6 +197,16 @@ u32 mach_polls(void);
 u32 mach_rom_misses(void);
 u32 mach_overlay_loads(void);
 const u8 *mach_cmos(void);
+
+/* The PCF8583 clock chip and its CMOS RAM on the I2C lines (cmos.c). Both
+ * machines wire it to the same two bits of their I/O control register. */
+void cmos_init(const u8 *image, uint64_t now);
+void cmos_i2c(int clock, int data, uint64_t now);
+int cmos_scl(void);
+int cmos_sda(void);
+u8 *cmos_ram(void);
+void cmos_log_clock(void);
+void mach_clock_read(void); /* the kernel is setting its clock from the chip */
 
 /* Floppy driver (fdc.c) */
 void fdc_init(void);
