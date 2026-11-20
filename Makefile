@@ -276,5 +276,48 @@ rpc-host: $(RPC_DIR)/archicast-host
 $(RPC_DIR)/archicast-host: $(RPC_XLAT_HOST) $(RPC_HOSTOBJ)/mach.o $(RPC_HOSTOBJ)/interp.o $(RPC_COMMON_OBJ)
 	$(HOSTCC) -o $@ $^
 
+# Dreamcast build; run through scripts/build-dc37.sh, which sources the KOS environment.
+# The whole ROM and 4MB of RAM fit in memory beside the native code, so nothing streams.
+RPC_DCOBJ = $(RPC_DIR)/dc
+RPC_DCFLAGS = $(DCFLAGS) -DMACH_RPC -DRAM_SIZE=0x400000u -DARM_INTERP $(if $(HW_LOG),-DHW_LOG)
+RPC_XLAT_DC = $(patsubst $(RPC_GEN)/%.c,$(RPC_DCOBJ)/%.o,$(RPC_XLAT_SRC))
+
+$(RPC_DCOBJ)/%.o: $(RPC_GEN)/%.c src/cpu.h
+	@mkdir -p $(RPC_DCOBJ)
+	@$(KOS_CC) $(RPC_DCFLAGS) -c $< -o $@
+
+$(RPC_DCOBJ)/mach.o: src/rpc/mach.c src/cpu.h
+	@mkdir -p $(RPC_DCOBJ)
+	$(KOS_CC) $(RPC_DCFLAGS) -O2 -c $< -o $@
+
+$(RPC_DCOBJ)/interp.o: src/interp.c src/cpu.h src/appunit.h
+	@mkdir -p $(RPC_DCOBJ)
+	$(KOS_CC) $(RPC_DCFLAGS) -O2 -c $< -o $@
+
+$(RPC_DCOBJ)/main.o: src/dc/main.c src/cpu.h
+	@mkdir -p $(RPC_DCOBJ)
+	$(KOS_CC) $(RPC_DCFLAGS) $(if $(HW_NO_SD),-DHW_NO_SD) $(if $(HW_AUTOFORMAT),-DHW_AUTOFORMAT) $(if $(HW_LOG),'-DPC_ROOT="$(CURDIR)/$(RPC_DIR)/disc"') $(if $(HW_REPLAY),-DHW_REPLAY -I$(RPC_DIR)) $(if $(HW_DUMP),-DHW_DUMP) -c $< -o $@
+
+$(RPC_DCOBJ)/images.o: src/dc/images.S assets/cmos37.bin
+	@mkdir -p $(RPC_DCOBJ)
+	$(KOS_CC) -DMACH_RPC -c $< -o $@
+
+$(RPC_DCOBJ)/%.o: src/%.c src/cpu.h
+	@mkdir -p $(RPC_DCOBJ)
+	$(KOS_CC) $(RPC_DCFLAGS) -c $< -o $@
+
+# Options are baked into these objects, so a change of options rebuilds them
+RPC_DC_OPTS = $(RPC_DCOBJ)/opts.$(HW_LOG).$(HW_NO_SD).$(HW_REPLAY).$(HW_DUMP).$(HW_AUTOFORMAT)
+$(RPC_DC_OPTS):
+	@mkdir -p $(RPC_DCOBJ)
+	@find $(RPC_DCOBJ) -name 'opts.*' -delete
+	@touch $@
+$(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/interp.o: $(RPC_DC_OPTS)
+
+rpc-dc: $(RPC_DIR)/archicast.elf
+
+$(RPC_DIR)/archicast.elf: $(RPC_XLAT_DC) $(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/interp.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/images.o $(patsubst %,$(RPC_DCOBJ)/%.o,$(RPC_SHARED))
+	kos-cc -o $@ $^ -Wl,-Map,$(RPC_DIR)/archicast.map
+
 clean:
 	rm -rf build

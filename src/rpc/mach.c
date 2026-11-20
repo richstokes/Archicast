@@ -878,30 +878,35 @@ static void sound_output(const u8 *src, u32 bytes, u32 period)
 		plat_sound(out, (int)n, (int)(1000000 / (period * group)));
 }
 
+/* Start the buffer the OS last described: its samples go out whole, and it is
+ * done after as long as they take to play */
+static void sound_start(int n, uint64_t from)
+{
+	u32 period = vidc.sound_freq + 2;
+	u32 start = snd.cur[n] & (RAM_SIZE - 1) & ~15u, bytes = (snd.end[n] & 0xFF0u) - (snd.cur[n] & 0xFF0u) + 16;
+	if (bytes > 4096)
+		bytes = 16;
+	snd.playing = (u8)n;
+	snd.valid[n] = 0;
+	snd.overrun = 0;
+	snd.irq = 1; /* the other buffer is wanted */
+	snd.next_us = from + (uint64_t)bytes * period;
+	if (start + bytes <= RAM_SIZE && !(vidc.sound_ctrl & 2))
+		sound_output(ram + start, bytes, period);
+}
+
 static void sound_tick(uint64_t now)
 {
-	u32 period = vidc.sound_freq + 2, bytes = 208, other;
-	if (!snd.enabled || now < snd.next_us)
+	if (!snd.enabled || snd.overrun || now < snd.next_us)
 		return;
-	other = !snd.playing;
-	if (snd.valid[other]) {
-		u32 start = snd.cur[other] & 0x1FFFFFF0u, last = snd.end[other] & 0xFF0u;
-		snd.valid[snd.playing] = 0;
-		snd.playing = (u8)other;
-		snd.overrun = 0;
-		bytes = last - (start & 0xFF0u) + 16;
-		if (bytes > 4096)
-			bytes = 4096;
-		if ((start & (RAM_SIZE - 1)) + bytes <= RAM_SIZE && !(vidc.sound_ctrl & 2))
-			sound_output(ram + (start & (RAM_SIZE - 1)), bytes, period);
+	if (snd.valid[!snd.playing]) {
+		/* From the old deadline, or poll jitter would slow the sample rate down */
+		sound_start(!snd.playing, now - snd.next_us > 20000 ? now : snd.next_us);
 	} else {
 		snd.overrun = 1;
+		snd.irq = 1;
 	}
-	snd.irq = 1;
 	sound_update_irq();
-	snd.next_us += (uint64_t)bytes * period;
-	if (snd.next_us < now)
-		snd.next_us = now + (uint64_t)bytes * period;
 }
 
 static void sound_write(u32 reg, u32 v)
@@ -912,14 +917,15 @@ static void sound_write(u32 reg, u32 v)
 	case 0x184: case 0x18C: {
 		int n = reg == 0x18C;
 		snd.end[n] = v;
-		snd.valid[n] = 1;
-		if (snd.overrun) {
-			/* The one just given plays now, and the other is wanted next */
-			snd.overrun = 0;
-			snd.playing = (u8)n;
-			snd.valid[n] = 0;
-			snd.irq = 1;
+		if (snd.overrun && snd.enabled) {
+			/* Nothing was playing, so this one does at once. IOMD fetches 16 bytes
+			 * ahead of the DAC, and its status is about the fetching: the self test
+			 * times two 512 byte buffers at 10us a byte and wants to see them both
+			 * gone in 10.03 to 10.29ms, where the playing takes 10.24. */
+			sound_start(n, last_us - 16 * (vidc.sound_freq + 2));
+			C->budget = 0;
 		} else {
+			snd.valid[n] = 1;
 			snd.irq = 0;
 		}
 		sound_update_irq();
@@ -933,10 +939,6 @@ static void sound_write(u32 reg, u32 v)
 			snd.irq = 1;
 		}
 		snd.enabled = !!(v & 0x20);
-		if (snd.enabled && !snd.next_us)
-			snd.next_us = last_us;
-		if (!snd.enabled)
-			snd.next_us = 0;
 		sound_update_irq();
 		break;
 	}
@@ -945,7 +947,9 @@ static void sound_write(u32 reg, u32 v)
 /* --- IOMD registers --- */
 
 static u32 ticks_ahead;
+static u32 t0_owed, stood_ticks; /* see step_timer and machine_tick */
 static void step_timer(int n, u32 ticks);
+static void io_sync(void);
 
 static void timer_load(int n)
 {
@@ -984,7 +988,16 @@ static void iomd_write(u32 a, u32 v)
 	case 0x44: case 0x54:
 		iomd.latch[(a >> 4) & 1] = (iomd.latch[(a >> 4) & 1] & 0xFF) | (v << 8);
 		break;
-	case 0x48: case 0x58: timer_load((a >> 4) & 1); break;
+	case 0x48: case 0x58:
+		/* The count starts now, not at the last poll, and owes nothing for ticks
+		 * that delay loops ran the timers ahead by: on a console those add up
+		 * faster than time passes, and a timer in debt stands still. */
+		ticks_ahead = 0;
+		io_sync();
+		timer_load((a >> 4) & 1);
+		if (reg == 0x48)
+			t0_owed = stood_ticks = 0;
+		break;
 	case 0x4C: case 0x5C:
 		/* The kernel's delay loop latches timer 0 over and over and counts the
 		 * changes it sees, 400,000 of them for 0.2s. Time here only moves at a
@@ -1010,6 +1023,7 @@ static void iomd_write(u32 a, u32 v)
 	case 0xC8: iomd.ectcr = (u8)v; break;
 	case 0xCC: iomd.dmaext = (u8)v; break;
 	case 0x180: case 0x184: case 0x188: case 0x18C: case 0x190:
+		io_sync();
 		sound_write(reg, v);
 		break;
 	case 0x1C0: iomd.curscur = v; break;
@@ -1047,8 +1061,12 @@ static u32 iomd_read(u32 a)
 		return 0x03u | (__builtin_popcount(kb.data) & 1 ? 0 : 0x04u) | (kb.enabled ? 0x08u : 0) |
 		       (kb.rx_full ? 0x20u : 0) | (kb.tx_at ? 0 : 0x80u);
 	case 0x0C: return 0xFF;
-	case 0x10: return iomd.irqa | 0x80u;
-	case 0x14: return (iomd.irqa | 0x80u) & iomd.mska;
+	case 0x10:
+		io_sync();
+		return iomd.irqa | 0x80u;
+	case 0x14:
+		io_sync();
+		return (iomd.irqa | 0x80u) & iomd.mska;
 	case 0x18: return iomd.mska;
 	case 0x1C: return iomd.susmode;
 	case 0x20: return iomd.irqb;
@@ -1085,7 +1103,9 @@ static u32 iomd_read(u32 a)
 	case 0x188: return snd.cur[1];
 	case 0x18C: return snd.end[1];
 	case 0x190: return snd.enabled ? 0x20 : 0;
-	case 0x194: return sound_status();
+	case 0x194:
+		io_sync();
+		return sound_status();
 	case 0x1C0: return iomd.curscur;
 	case 0x1C4: return iomd.cursinit;
 	case 0x1D0: return iomd.vidcur;
@@ -1105,6 +1125,10 @@ static u32 iomd_read(u32 a)
 
 static u32 io_read(u32 a, int word)
 {
+	/* A loop that watches a status register has to see time pass. The self test
+	 * gives flyback 72,000 turns of one to show up, sized for bus cycles that
+	 * take most of a microsecond each, so a read is charged as four branches. */
+	C->budget -= 4;
 	if (a - 0x03200000u < 0x10000u)
 		return iomd_read(a);
 	if (ide_owns(a))
@@ -1124,6 +1148,13 @@ static void io_write(u32 a, u32 v, int word)
 	} else if (ide_owns(a)) {
 		ide_write(a, word ? v & 0xFFFF : v, word);
 	} else {
+#ifdef HW_LOG
+		/* The self test blinks fault codes on the floppy drive's light. Its fault
+		 * bits are in FIQ mode's r12, with status in the low nine. */
+		static int logged;
+		if ((a & ~3u) == 0x03010FC8u && !logged++)
+			plat_log("self test faults %08lX\n", (unsigned long)(cpu_state.fiq[4] & ~0x1FFu));
+#endif
 		IOLOG("io write %08X=%08X pc=%07X\n", a, v, C->cur);
 	}
 }
@@ -1228,7 +1259,10 @@ static u32 present(void)
 
 /* Timer 0 periods one step went past, handed over one per poll: see the same
  * thing in ../mach.c, which has the history. */
-static u32 t0_owed;
+/* Only a period the OS would use for its 100Hz clock is owed anything. The
+ * kernel also runs timer 0 at a few us to time loops, and the self test runs it
+ * at 32ms and fails if it sees it expire. */
+#define T0_IS_CLOCK(period) ((period) >= 2000 && (period) <= 40000)
 
 void mach_clock_read(void)
 {
@@ -1239,7 +1273,7 @@ static void step_timer(int n, u32 ticks)
 {
 	u32 period = iomd.latch[n] ? iomd.latch[n] + 1 : 0x10001;
 	if (ticks >= period) {
-		if (n == 0 && period >= 2000 && (t0_owed += ticks / period) > 6000)
+		if (n == 0 && T0_IS_CLOCK(period) && (t0_owed += ticks / period) > 6000)
 			t0_owed = 6000;
 		ticks %= period;
 	}
@@ -1253,10 +1287,11 @@ static void step_timer(int n, u32 ticks)
 	iomd.irqa |= n ? IRQA_T1 : IRQA_T0;
 }
 
-static void machine_tick(void)
+/* Bring the timers up to the present */
+static uint64_t time_sync(void)
 {
 	uint64_t now = plat_time_us();
-	u32 delta = (u32)(now - last_us), took, ticks = delta * 2;
+	u32 ticks = (u32)(now - last_us) * 2;
 	last_us = now;
 	if (ticks_ahead >= ticks) {
 		ticks_ahead -= ticks;
@@ -1267,24 +1302,66 @@ static void machine_tick(void)
 	}
 	step_timer(0, ticks);
 	step_timer(1, ticks);
+	return now;
+}
+
+/* The self test times a frame and two sound buffers against the timers and
+ * allows each about 0.2ms of error. Polls come further apart than that on a
+ * console, so the registers those loops watch look at the clock themselves.
+ * A frame that has come due is timed from here and shown at the next poll,
+ * which is the next branch. */
+static int frame_due;
+
+static void io_sync(void)
+{
+	uint64_t now = time_sync();
+	if (now >= next_frame_us && !frame_due) {
+		frame_due = 1;
+		next_frame_us = now + 20000;
+		C->budget = 0;
+	}
+	sound_tick(now);
+}
+
+static void machine_tick(void)
+{
+	uint64_t now = time_sync();
+	u32 took;
 	if (t0_owed && !(iomd.irqa & IRQA_T0)) {
 		t0_owed--;
 		iomd.irqa |= IRQA_T0;
 	}
-	if (now >= next_frame_us) {
+	if (now >= next_frame_us || frame_due) {
+		if (!frame_due)
+			next_frame_us = now + 20000;
+		frame_due = 0;
+		/* The machine stands still while the platform presents, which takes
+		 * anything from nothing to 30ms on a console: the timers and the sound
+		 * DMA skip that time, and the frame starts when it is over. The self
+		 * test times one flyback to the next with timer 0, and two sound buffers
+		 * with timer 1, and allows each 0.2ms of error, so anything that let a
+		 * present show up in those would fail it. Timer 0 is also the OS clock,
+		 * so the periods it missed are owed to it, as they are after any late
+		 * poll, which keeps the time of day right. */
+		took = present();
+		if (took) {
+			u32 period = iomd.latch[0] ? iomd.latch[0] + 1 : 0x10001;
+			now += took;
+			last_us = now;
+			if (snd.next_us)
+				snd.next_us += took;
+			if (T0_IS_CLOCK(period)) {
+				stood_ticks += took * 2;
+				t0_owed += stood_ticks / period;
+				stood_ticks %= period;
+				if (t0_owed > 6000)
+					t0_owed = 6000;
+			}
+		}
 		next_frame_us = now + 20000;
 		flyback_end_us = now + 2000;
 		flyback = 1;
 		iomd.irqa |= IRQA_FLYBACK;
-		took = present();
-		if (took) {
-			step_timer(0, took * 2);
-			now += took;
-			last_us = now;
-			if (next_frame_us < now + 16400)
-				next_frame_us = now + 16400;
-			flyback_end_us = now + 2000;
-		}
 	} else if (flyback && now >= flyback_end_us) {
 		flyback = 0;
 	}
@@ -1300,8 +1377,22 @@ static void machine_tick(void)
 u32 mach_pc_ring[256];
 u32 mach_pc_pos;
 
+#ifdef HW_LOG
+/* For the heartbeat in dc/main.c: time between polls, charged to ROM or RAM */
+u32 mach_prof[2 + 64], mach_splits;
+int mach_split_min = 9999, mach_split_max = -1;
+static uint64_t prof_last;
+#endif
+
 void mach_poll(u32 pc)
 {
+#ifdef HW_LOG
+	{
+		uint64_t now = plat_time_us();
+		mach_prof[pc - ROM_BASE < ROM_SIZE ? 0 : 1] += (u32)(now - prof_last);
+		prof_last = now;
+	}
+#endif
 #ifndef __sh__
 	static u32 limit, checked;
 	if (!checked++)
@@ -1321,6 +1412,17 @@ void mach_poll(u32 pc)
 	}
 	TAIL(find_block(pc)(pc));
 }
+
+#if defined(ARM_INTERP) && !defined(__sh__)
+void mach_break(u32 pc)
+{
+	int i;
+	plat_log("break %08X mode=%02X t=%llu irqa=%02X budget=%d:", pc, mode5, (unsigned long long)last_us, iomd.irqa, (int)C->budget);
+	for (i = 0; i < 15; i++)
+		plat_log(" %08X", R(i));
+	plat_log("\n");
+}
+#endif
 
 void mach_dump(void)
 {
@@ -1399,6 +1501,18 @@ void mach_dump(void)
 #endif
 #if defined(ARM_INTERP) && !defined(__sh__)
 	if (getenv("DREAM_PROF")) {
+		/* Start up code runs from the ROM's image at zero: by 1KB of address */
+		{
+			extern u32 arm_hist[];
+			u32 k;
+			for (k = 0; k < 0x80000 / 1024; k++) {
+				unsigned long long sum = 0;
+				for (i = 0; i < 256; i++)
+					sum += arm_hist[k * 256 + i];
+				if (sum > 500000)
+					plat_log("low %05X %llu\n", k * 1024, sum);
+			}
+		}
 		/* The busiest ROM instructions */
 		extern u32 arm_hist_rom[];
 		int n;
@@ -1476,8 +1590,14 @@ void mach_init(const u8 *cmos_image)
 #ifdef CPU_BASE_REG
 	C = &cpu_state;
 #endif
+#ifdef __sh__
+	/* 32-byte aligned so the disc driver can DMA straight into it */
+	ram = memalign(32, RAM_SIZE);
+	rom = memalign(32, ROM_SIZE);
+#else
 	ram = malloc(RAM_SIZE);
 	rom = malloc(ROM_SIZE);
+#endif
 	if (!ram || !rom)
 		plat_fatal("cannot allocate memory\n");
 	memset(ram, 0, RAM_SIZE);
@@ -1490,6 +1610,12 @@ void mach_init(const u8 *cmos_image)
 		ide_init(i, sectors, plat_hd_writable(i) ? "Dreamcast SD" : "Archicast archive");
 	}
 	sound_init();
+#if defined(ARM_INTERP) && !defined(__sh__)
+	if (getenv("DREAM_BREAK")) {
+		extern u32 arm_break;
+		arm_break = (u32)strtoul(getenv("DREAM_BREAK"), 0, 16);
+	}
+#endif
 	memset(&cpu_state, 0, sizeof(cpu_state));
 	cpu_state.psr = PSR_I | PSR_F | MODE_SVC;
 	cpu_state.fz = 1;

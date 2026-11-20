@@ -52,7 +52,9 @@ const u8 *mach_code_page(u32 pc);
 u32 arm_jumps[256], arm_jump_pos; /* the last taken branches, for a post mortem */
 u32 arm_last_pc;
 u8 arm_jump_rom[HIST_ROM / 32]; /* ROM addresses branched to, a bit per instruction */
-#define NOTE_PC() (arm_last_pc = pc)
+u32 arm_break = 1; /* DREAM_BREAK: log the registers each time this address runs */
+void mach_break(u32 pc);
+#define NOTE_PC() (arm_last_pc = pc, pc == arm_break ? mach_break(pc) : (void)0)
 #else
 #define NOTE_PC()
 #endif

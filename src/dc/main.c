@@ -345,14 +345,22 @@ static inline uint16_t vidc_565(u32 e)
 	return (uint16_t)((r >> 3 << 11) | (g >> 2 << 5) | (b >> 3));
 }
 
+/* A palette entry as the framebuffer wants it. VIDC20's are 0x00BBGGRR. */
+static inline uint16_t screen_565(const screen_t *s, u32 e)
+{
+	if (s->vidc20)
+		return (uint16_t)(((e & 0xF8) << 8) | ((e >> 5) & 0x7E0) | ((e >> 19) & 0x1F));
+	return vidc_565(e);
+}
+
 static void build_lut(const screen_t *s, const u32 *palette, int set)
 {
 	int i;
-	for (i = 0; i < (1 << s->bpp); i++) {
-		u32 e = palette[i & 15];
-		if (s->bpp == 8)
+	for (i = 0; i < (1 << s->bpp) && i < 256; i++) {
+		u32 e = palette[s->vidc20 ? i : i & 15];
+		if (s->bpp == 8 && !s->vidc20)
 			e = (e & 0x737) | ((i & 0x10) >> 1) | ((i & 0x60) << 1) | ((i & 0x80) << 4);
-		luts[set][i] = vidc_565(e);
+		luts[set][i] = screen_565(s, e);
 		lut_pairs[set][i] = luts[set][i] * 0x10001u;
 	}
 	if (s->bpp == 4)
@@ -425,7 +433,7 @@ static void overlay_cursor(const screen_t *s, int y, int width, int scale)
 		int px = s->cursor_x + x;
 		if (v && px >= 0 && px < width)
 			for (i = 0; i < scale; i++)
-				row[px * scale + i] = vidc_565(s->cursor_palette[v - 1]);
+				row[px * scale + i] = screen_565(s, s->cursor_palette[v - 1]);
 	}
 }
 

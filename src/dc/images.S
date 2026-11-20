@@ -3,4 +3,8 @@
 	.balign 4
 	.global _cmos_image
 _cmos_image:
+#ifdef MACH_RPC
+	.incbin "assets/cmos37.bin"
+#else
 	.incbin "assets/cmos.bin"
+#endif
