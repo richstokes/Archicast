@@ -83,28 +83,28 @@ scripts/run-flycast.sh
 Controls: mouse left/right/middle are Select/Menu/Adjust. On a controller, stick or D-pad moves the pointer, A/B/X are Select/Menu/Adjust, Start is Escape and Y is Return.
 
 
-## RISC OS 3.70 and 3.71 (experiment)
+## RISC OS 3.71 (experiment)
 
-<img src="docs/riscos37-flycast.png" alt="RISC OS 3.7 starting up in Flycast" width="480">
+<img src="docs/riscos371-flycast.png" alt="RISC OS 3.71 in Flycast, with !Ping getting replies and !Web behind it" width="480">
 
-Both boot to the desktop in Flycast, in ~20s. **This is a PoC, not at parity with 3.11**: no network, bundled apps, software archive or hard disc yet, and it has not run on a real console.
+Boots to the desktop in Flycast in ~27s. **Still a PoC**: it has not run on a real console.
 
-3.7 only runs on a Risc PC, so it has its own machine layer, [src/rpc/mach.c](src/rpc/mach.c). The recompiler, interpreter, clock chip, IDE driver and both platforms are the same code as 3.11. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#risc-os-370-and-371).
+- **Hard disc**: an SD card is ADFS `:4`, as on 3.11, and the software archive mounts beside it
+- **Network**: comes up by itself with a Broadband Adapter. `!Ping`, `!Web`, `!NetSetup`, `!NetTime`, `!NetPrint`, `!Find` and `!Dreambox` are in Apps, with `!Logo`
+- **Not there**: Lander and Tertis, which don't run on a Risc PC, and the floppy
+- **Speed**: ROM code that the scripted sessions under `tests/rpc` exercise is native (~96% of those sessions). Anything they never touched is interpreted
+
+3.7 only runs on a Risc PC, so it has its own machine layer, [src/rpc/mach.c](src/rpc/mach.c). The recompiler, interpreter, clock chip, IDE driver, network stack, bundled apps and both platforms are the same code as 3.11. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#risc-os-371).
 
 ```bash
-scripts/build-dc37.sh 370
+scripts/build-dc37.sh
 ```
 
 ```bash
-scripts/run-flycast37.sh 370
+scripts/run-flycast37.sh
 ```
 
-Use `371` for 3.71. The ROM goes in `roms/riscos370/ROM370` or `roms/riscos371/ROM371` (4194304 bytes each), and is downloaded from the same archive.org collection if missing:
-
-| File | SHA-1 |
-| --- | --- |
-| `ROM370` | `71cbc9f12debaa7aa2aeb91d38682e6c5c4a34a5` |
-| `ROM371` | `c5fe0645e48894fb4b245abeefdc9a65d659af59` |
+The ROM goes in `roms/riscos371/ROM371` (4194304 bytes, SHA-1 `c5fe0645e48894fb4b245abeefdc9a65d659af59`), and is downloaded from the same archive.org collection if missing. `--include-archive-software on` adds the software archive, which is off by default here.
 
 ## Further reading
 

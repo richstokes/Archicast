@@ -1218,7 +1218,7 @@ static void io_write(u32 a, u32 v, int word)
 		 * bits are in FIQ mode's r12, with status in the low nine. */
 		static int logged;
 		if ((a & ~3u) == 0x03010FC8u && !logged++)
-			plat_log("self test faults %08lX\n", (unsigned long)(cpu_state.fiq[4] & ~0x1FFu));
+			if (cpu_state.fiq[4] & ~0x1FFu) plat_log("self test faults %08lX\n", (unsigned long)(cpu_state.fiq[4] & ~0x1FFu));
 #endif
 		IOLOG("io write %08X=%08X pc=%07X\n", a, v, C->cur);
 	}

@@ -295,7 +295,7 @@ $(RPC_DIR)/archicast-host: $(RPC_XLAT_HOST) $(RPC_HOSTOBJ)/mach.o $(RPC_HOSTOBJ)
 # Dreamcast build; run through scripts/build-dc37.sh, which sources the KOS environment.
 # The whole ROM and 4MB of RAM fit in memory beside the native code, so nothing streams.
 RPC_DCOBJ = $(RPC_DIR)/dc
-RPC_DCFLAGS = $(DCFLAGS) -DMACH_RPC -DRAM_SIZE=0x400000u -DARM_INTERP $(if $(HW_LOG),-DHW_LOG)
+RPC_DCFLAGS = $(DCFLAGS) -DMACH_RPC -DRAM_SIZE=0x400000u -DARM_INTERP $(if $(HW_LOG),-DHW_LOG) $(if $(HW_NO_NET),-DHW_NO_NET)
 RPC_XLAT_DC = $(patsubst $(RPC_GEN)/%.c,$(RPC_DCOBJ)/%.o,$(RPC_XLAT_SRC))
 
 $(RPC_DCOBJ)/%.o: $(RPC_GEN)/%.c src/cpu.h
@@ -318,12 +318,20 @@ $(RPC_DCOBJ)/images.o: src/dc/images.S assets/cmos37.bin
 	@mkdir -p $(RPC_DCOBJ)
 	$(KOS_CC) -DMACH_RPC -c $< -o $@
 
+$(RPC_DCOBJ)/tls.o: src/dc/tls.c src/web.h src/net.h
+	@mkdir -p $(RPC_DCOBJ)
+	$(KOS_CC) $(RPC_DCFLAGS) -I$(KOS_PORTS)/include -c $< -o $@
+
+$(RPC_DCOBJ)/net_dc.o: src/dc/net.c src/net.h src/print.h src/dreambox.h
+	@mkdir -p $(RPC_DCOBJ)
+	$(KOS_CC) $(RPC_DCFLAGS) -I$(KOS_BASE)/addons/include -c $< -o $@
+
 $(RPC_DCOBJ)/%.o: src/%.c src/cpu.h
 	@mkdir -p $(RPC_DCOBJ)
 	$(KOS_CC) $(RPC_DCFLAGS) -c $< -o $@
 
 # Options are baked into these objects, so a change of options rebuilds them
-RPC_DC_OPTS = $(RPC_DCOBJ)/opts.$(HW_LOG).$(HW_NO_SD).$(HW_REPLAY).$(HW_DUMP).$(HW_AUTOFORMAT)
+RPC_DC_OPTS = $(RPC_DCOBJ)/opts.$(HW_LOG).$(HW_NO_SD).$(HW_NO_NET).$(HW_REPLAY).$(HW_DUMP).$(HW_AUTOFORMAT)
 $(RPC_DC_OPTS):
 	@mkdir -p $(RPC_DCOBJ)
 	@find $(RPC_DCOBJ) -name 'opts.*' -delete
@@ -332,8 +340,8 @@ $(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/interp.o: $(RPC_DC_OPTS)
 
 rpc-dc: $(RPC_DIR)/archicast.elf
 
-$(RPC_DIR)/archicast.elf: $(RPC_XLAT_DC) $(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/interp.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/images.o $(patsubst %,$(RPC_DCOBJ)/%.o,$(RPC_SHARED))
-	kos-cc -o $@ $^ -Wl,-Map,$(RPC_DIR)/archicast.map
+$(RPC_DIR)/archicast.elf: $(RPC_XLAT_DC) $(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/interp.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/images.o $(RPC_DCOBJ)/tls.o $(RPC_DCOBJ)/net_dc.o $(patsubst %,$(RPC_DCOBJ)/%.o,$(RPC_SHARED))
+	kos-cc -o $@ $^ -lppp -lmbedtls -lmbedx509 -lmbedcrypto -Wl,--wrap=realloc -Wl,-Map,$(RPC_DIR)/archicast.map
 
 clean:
 	rm -rf build

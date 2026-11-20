@@ -497,6 +497,13 @@ static void present_frame(const screen_t *s)
 	uint64_t now = timer_us_gettime64();
 	log_frames++;
 	log_flips += s->start != last_start;
+#ifdef MACH_RPC
+	/* The 3.71 build's first frame comes just as the network adapter is found,
+	 * and a heartbeat printed then hung against the driver's own messages in
+	 * Flycast, 3 runs in 3. So the first one waits. */
+	if (!next_log)
+		next_log = now + 5000000;
+#endif
 	if (now >= next_log) {
 		u32 polls = mach_polls();
 		printf("hb t=%llu frames=%lu polls=%lu flips=%lu present=%lums mode=%dx%dx%d sum=%08lX sound=%lu/%lu held=%lu\n",
