@@ -554,13 +554,32 @@ Of note is that the sum now follows the screen round where hardware scrolling ha
 
 Flycast, no card: desktop `C431E088` at ~27s, the same sum as the harness. A scripted run opened Apps, ran `!Web` and `!Ping`, and Ping got 15 replies of 15 from the gateway through the emulated Broadband Adapter with an address from DHCP. A capture of the window shows both with the right colours.
 
+### Console results (11/26)
+
+![RISC OS 3.71 on a Dreamcast, with the SD card's directory open](riscos371-console.png)
+
+The Good: it ran on the real console at the first attempt, under dcload-ip through `scripts/hw-gate.sh`. Four runs, four desktops.
+
+| Run | Build | Result |
+| --- | --- | --- |
+| 1 | no network, no card | Desktop `C431E088`, the harness's sum, ~33-36s after the upload. No self test faults |
+| 2 | network, no card, scripted Apps, `!Web`, `!Ping` | "Connected through dcload". Apps open `263ED8E4`, the harness's sum. `!Web`'s home page `144B8372` at one heartbeat, also the harness's. `!Ping` got 9 replies from the gateway, 2-5ms after the first |
+| 3, 4 | network and card, click on the card's icon, screen dump | "SD card: 7744512 sectors". The picture above is the console's framebuffer: the card as 3.11 left it, with `test`, `TextFile` and `Work` |
+
+- The self test's timing checks pass on hardware, which was the thing I expected to break
+- Start up is ~35s under dcload, with the 4.3MB `rom.bin` coming over `/pc` first. From a disc it should be nearer Flycast's 27s, but that is untested
+- Sound flows (the ring's in and out counts track), but still nobody has listened to it
+- `!Web`'s sum had moved on by the replay's own checkpoint (`7E986DB6`), most likely the caret, and `!Ping`'s differs from the harness as it should, with real round trip times in it
+
+Not tried on the console: writing to the card from 3.71, typing, a real keyboard or mouse, the archive disc, and booting the CDI from GDEMU without dcload. The power cycles were at 07:18, 07:21, 07:23 and 07:25 on 26 Nov, in case another session saw the console go away.
+
 3.11 after the shared code moved: all 25 replays in `tests/expected.txt` give the same sums as the tree did before, and the 306 interpreter cases pass. Of note is that `tertis.replay` and `tertis-exit.replay` come out as `A4370667` and `C6174964` on both, not the sums the file expects. No idea why yet; it predates this work.
 
 Harness switches added for this, all on `build/archicast37-interp`: `DREAM_BREAK=<hex pc>` logs the registers each time that address runs, `DREAM_WATCHDOG=<seconds>` stops a run that never polls, `DREAM_PROF=1` lists the busiest instructions, `DREAM_TRACE_OUT=<prefix>` writes the trace the recompiler takes, and `DREAM_HD_NEW=1` starts `DREAM_HD` from a blank card. `tools/rommod.py` names the module an address is in. `assets/cmos37.bin` starts as a copy of the 3.11 image, which 3.7 reads happily (mode 27, VGA, Desktop is still module 10).
 
 Not done, and why it's still a PoC:
 
-- Real hardware. Flycast timing is not console timing, and the self test's timing checks are the obvious thing to break there. The card has only run as a file on the harness, so the format prompt and a real SD adapter are untested on 3.71
+- Hardware has only had the four scripted runs above. Writing to a real card, the format prompt, typing and booting from a disc are all untested on 3.71
 - Dreambox, NetPrint and NetTime start, but none has talked to its server from 3.71. The harness dies of SIGPIPE when Dreambox is run with no server
 - The software archive mounts as `:5` and lists, but nothing off it has been run. It's off by default in `scripts/build-dc37.sh`
 - No floppy controller is modelled (the Risc PC's is an 82077, not the WD1772 `src/fdc.c` speaks), and the serial and parallel ports read as empty

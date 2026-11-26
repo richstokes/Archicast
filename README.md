@@ -87,7 +87,7 @@ Controls: mouse left/right/middle are Select/Menu/Adjust. On a controller, stick
 
 <img src="docs/riscos371-flycast.png" alt="RISC OS 3.71 in Flycast, with !Ping getting replies and !Web behind it" width="480">
 
-Boots to the desktop in Flycast in ~27s. **Still a PoC**: it has not run on a real console.
+Boots to the desktop in Flycast in ~27s, and on a real Dreamcast under dcload in ~35s, where it read an SD card and pinged the gateway. **Still a PoC**: four scripted console runs, nothing by hand yet.
 
 - **Hard disc**: an SD card is ADFS `:4`, as on 3.11, and the software archive mounts beside it
 - **Network**: comes up by itself with a Broadband Adapter. `!Ping`, `!Web`, `!NetSetup`, `!NetTime`, `!NetPrint`, `!Find` and `!Dreambox` are in Apps, with `!Logo`
