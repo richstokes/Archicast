@@ -4,13 +4,13 @@
 # is scripts/build-dc.sh.
 #   scripts/build-dc37.sh [--skip-gen] [--include-archive-software on|off]
 # The Archimedes software archive is the same hard disc image the 3.11 build
-# makes (~600MB to download the first time). It is off by default here, as how
-# much of it runs on a Risc PC is untested.
+# makes (~600MB to download the first time). On by default, as on 3.11, though
+# how much of it runs on a Risc PC is untested.
 # DC_MAKE_ARGS adds make variables, DC_CDI names the image.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-ver=371 skip_gen= archive=off
+ver=371 skip_gen= archive=on
 while [ $# -gt 0 ]; do
   case "$1" in
     --skip-gen) skip_gen=1 ;;

@@ -104,7 +104,7 @@ scripts/build-dc37.sh
 scripts/run-flycast37.sh
 ```
 
-The ROM goes in `roms/riscos371/ROM371` (4194304 bytes, SHA-1 `c5fe0645e48894fb4b245abeefdc9a65d659af59`), and is downloaded from the same archive.org collection if missing. `--include-archive-software on` adds the software archive, which is off by default here.
+The ROM goes in `roms/riscos371/ROM371` (4194304 bytes, SHA-1 `c5fe0645e48894fb4b245abeefdc9a65d659af59`), and is downloaded from the same archive.org collection if missing. The software archive is included by default, as on 3.11; `--include-archive-software off` leaves it out.
 
 ## Further reading
 

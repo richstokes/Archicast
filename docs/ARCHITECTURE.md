@@ -581,7 +581,7 @@ Not done, and why it's still a PoC:
 
 - Hardware has only had the four scripted runs above. Writing to a real card, the format prompt, typing and booting from a disc are all untested on 3.71
 - Dreambox, NetPrint and NetTime start, but none has talked to its server from 3.71. The harness dies of SIGPIPE when Dreambox is run with no server
-- The software archive mounts as `:5` and lists, but nothing off it has been run. It's off by default in `scripts/build-dc37.sh`
+- The software archive mounts as `:5` and lists, but nothing off it has been run. `scripts/build-dc37.sh` includes it by default, as the 3.11 build does
 - No floppy controller is modelled (the Risc PC's is an 82077, not the WD1772 `src/fdc.c` speaks), and the serial and parallel ports read as empty
 - Sound goes out as 8-bit log through the same path as 3.11, but nobody has listened to it. 16-bit sound is not handled
 - Only modes up to 256 colours are presented
