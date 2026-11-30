@@ -609,7 +609,8 @@ Not done, and why it's still a PoC:
 - Only modes up to 256 colours are presented
 - Speed outside the sessions. Anything they never ran is interpreted at ~1.8M instructions/s
 - An abort resumes after the first memory access of its block, as on 3.11. Nothing in a normal session aborts, but a Risc PC kernel expects to fix up and retry
-- `!Web`'s home page still says 3.11
+
+11/29 update: `scripts/ship.sh` now traces and recompiles 3.71, builds its ELF and runs `make rpc-check` before it pushes, so a change to the shared code can't break 3.71 unnoticed.
 
 To make more of the OS native, write a script and run `python3 tools/rpcreplay.py tests/rpc/name.script > tests/rpc/name.replay`. The next build traces it.
 

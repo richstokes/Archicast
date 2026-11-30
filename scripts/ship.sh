@@ -27,6 +27,14 @@ while read -r replay secs sum disc hd; do
 done < tests/expected.txt
 DREAM_WAV=build/sound.wav DREAM_REPLAY=tests/sound.replay ./build/archicast-host build/rom.bin assets/cmos.bin 97 /dev/null 2>/dev/null
 python3 tools/soundcheck.py build/sound.wav
+# RISC OS 3.71 shares the interpreter, recompiler, network and apps, so it gets
+# the same gate: trace and recompile, build the ELF, then every replay under
+# tests/rpc on both harnesses. The CDI goes in build/ without the archive, so
+# dist/ keeps whatever disc was built last.
+make rpc-gen > build/ship37.log 2>&1 || { tail -5 build/ship37.log; exit 1; }
+DC_CDI=build/ship37.cdi scripts/build-dc37.sh --skip-gen --include-archive-software off >> build/ship37.log 2>&1 || { tail -5 build/ship37.log; exit 1; }
+make -j16 rpc-host 2>&1 | { ! grep -E " error|Undefined"; }
+make rpc-check | tail -12
 git push origin HEAD:main
 git fetch -q origin
 git status -sb | head -1

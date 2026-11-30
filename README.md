@@ -1,6 +1,6 @@
 # Archicast
 
-RISC OS 3.11 running natively on the Sega Dreamcast, built on KallistiOS.
+RISC OS 3.11 running natively on the Sega Dreamcast, built on KallistiOS. RISC OS 3.71 runs too, though it has had much less time on real hardware; see [RISC OS 3.71](#risc-os-371-experiment).
 
 **RISC OS itself is not emulated, and there is no JIT.** The Acorn ROM is ARM code with no public source, so a tool recompiles it ahead of time into C and then SH-4. The ELF holds the native code, and the original hardware pokes land in native drivers.
 
