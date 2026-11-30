@@ -69,7 +69,7 @@ Host tools: KallistiOS, Python 3, meson, ninja, pkg-config and libisofs (`brew i
 scripts/build-dc.sh
 ```
 
-The first build downloads ~600MB of archive software from archive.org. To leave it out, pass `--include-archive-software off`.
+The first build downloads ~600MB of archive software from archive.org, several files at a time. The downloads and the finished image are cached under `/tmp/archimedes-archive`, so later builds, other checkouts included, just copy it. To leave it out, pass `--include-archive-software off`.
 
 
 ## Run in Flycast emulator

@@ -255,30 +255,21 @@ rpc-rom:
 	@mkdir -p $(RPC_DIR)
 	python3 tools/mkapps.py $(RPC_ROM_DIR) $(RPC_DIR) --machine=rpc
 
-# What a boot and each replay under tests/rpc execute, for the recompiler. Every
-# run gets a blank card, as the replays expect its icon on the icon bar.
+# What a boot and each replay under tests/rpc execute, for the recompiler. The
+# runs go side by side (RPC_JOBS caps how many), each with its own blank card and
+# its own trace under $(RPC_DIR)/trace, and armxlat.py takes the union.
 RPC_BOOT_SECONDS ?= 25
-RPC_RUN = DREAM_HD_NEW=1 DREAM_HD=$(RPC_DIR)/test-hd.img
 rpc-trace: rpc-rom build/archicast37-interp
-	$(RPC_RUN) DREAM_TRACE_FRESH=1 DREAM_TRACE_OUT=$(RPC_DIR)/boot ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $(RPC_BOOT_SECONDS) $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace|^stopped"
-	@for r in $(RPC_REPLAYS); do \
-		s=$$(awk '$$1+0 > m {m = $$1+0} END {print int(m) + 3}' $$r); \
-		$(RPC_RUN) DREAM_TRACE_OUT=$(RPC_DIR)/boot DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s $(RPC_DIR)/trace.ppm 2>&1 | grep -E "^trace" | sed "s|^|$$r: |"; \
-	done
+	tools/rpc-runs.sh trace $(RPC_DIR) $(RPC_BOOT_SECONDS) $(RPC_REPLAYS)
 
 # Every replay on the recompiled harness against the all-interpreted one: the
 # screen sums at each shot have to be the same, bar shots named with "play",
 # which catch a game mid run, where the two builds' timing differs
 rpc-check: build/archicast37-interp $(RPC_DIR)/archicast-host
-	@fail=0; for r in $(RPC_REPLAYS); do \
-		s=$$(awk '$$1+0 > m {m = $$1+0} END {print int(m) + 3}' $$r); \
-		a=$$($(RPC_RUN) DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep "sum=" | grep -v play | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
-		b=$$($(RPC_RUN) DREAM_REPLAY=$$r $(RPC_DIR)/archicast-host $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep "sum=" | grep -v play | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
-		if [ -n "$$a" ] && [ "$$a" = "$$b" ]; then echo "ok $$r $$a"; else echo "FAIL $$r: interpreted $$a recompiled $$b"; fail=1; fi; \
-	done; exit $$fail
+	tools/rpc-runs.sh check $(RPC_DIR) $(RPC_REPLAYS)
 
 rpc-gen: rpc-trace
-	python3 tools/armxlat.py $(RPC_DIR)/rom.bin $(RPC_GEN) --machine rpc --trace $(RPC_DIR)/boot
+	python3 tools/armxlat.py $(RPC_DIR)/rom.bin $(RPC_GEN) --machine rpc $$(for f in $(RPC_DIR)/trace/*.bits; do printf -- '--trace %s ' "$${f%.bits}"; done)
 
 RPC_XLAT_SRC = $(wildcard $(RPC_GEN)/xlat_*.c)
 # Bundled app units: linked in on the harness, overlays from disc on the console

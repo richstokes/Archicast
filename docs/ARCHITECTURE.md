@@ -560,7 +560,7 @@ All run against the test servers from 3.11, with replays under `tests/rpc/net` (
 
 ### Results (11/20)
 
-`make rpc-check` runs every replay under `tests/rpc` on the all-interpreted harness and on the recompiled one, each with a blank card, and wants the same screen sum at every shot. All eleven match:
+`make rpc-check` runs every replay under `tests/rpc` on the all-interpreted harness and on the recompiled one, each with a blank card, and wants the same screen sum at every shot. All eleven match: `tools/rpc-runs.sh` runs them a core each, as it does the trace runs behind `make rpc-gen`, each with its own card and trace file for `armxlat.py` to merge. On 18 cores the trace and recompile take ~12s rather than ~40s with the same generated code, and the check ~7s.
 
 | Session | What it does |
 | --- | --- |
@@ -603,7 +603,7 @@ Harness switches added for this, all on `build/archicast37-interp`: `DREAM_BREAK
 Not done, and why it's still a PoC:
 
 - Hardware has only had the four scripted runs above. Writing to a real card, the format prompt, typing and booting from a disc are all untested on 3.71
-- The software archive mounts as `:5` and lists, but nothing off it has been run. `scripts/build-dc37.sh` includes it by default, as the 3.11 build does
+- The software archive is in the 3.71 CDI by default, as on 3.11. 11/29 update: it mounts as `:5` with a card and lists on the recompiled harness, and in Flycast the CDI found it on the CD (`archive: 475776 sectors`) and put Archive on the icon bar. Pac-Mania runs off it into its attract mode. Lemmings doesn't: a black screen and ~49,000 data aborts at `0x3400000`. I think it writes the old Archimedes video chip directly, which faults on a Risc PC. Nothing else off the archive has been tried on 3.71, and nothing on a console
 - No floppy controller is modelled (the Risc PC's is an 82077, not the WD1772 `src/fdc.c` speaks), and the serial and parallel ports read as empty
 - Sound goes out as 8-bit log through the same path as 3.11, but nobody has listened to it. 16-bit sound is not handled
 - Only modes up to 256 colours are presented

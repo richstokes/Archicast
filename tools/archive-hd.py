@@ -4,7 +4,9 @@
 The collections are read in SOURCES order and each file is downloaded once into the
 cache. Their floppies (ADF, or JFD track dumps with the protection tracks skipped)
 are unpacked onto the disc under Apps, Games, Demos or Compilatns, one folder per
-title, and the disks of a multi-disk title share a folder.
+title, and the disks of a multi-disk title share a folder. Downloads run several at
+a time, and a finished image is kept in the cache under a hash of this script and
+adfs.py, so another checkout with the same tools just copies it.
 
 The collections overlap heavily and spell titles differently, so duplicates are
 found by what is on the disc as well as by name: a disk goes if its title and disk
@@ -22,6 +24,7 @@ No-Intro's files are 7z: that source needs a 7z or 7zz binary, or the py7zr modu
 and is skipped with a warning otherwise.
 """
 import argparse
+import concurrent.futures
 import difflib
 import hashlib
 import html
@@ -33,6 +36,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -64,6 +68,7 @@ SAME_TITLE = 0.8
 DISC_NAME = "Archive"
 BAD_DUMP = ("b", "o", "u", "v")  # TOSEC flags for dumps known to be broken
 SPRITE_TYPE = 0xFFFF9  # load address top bits of a sprite file
+DOWNLOADS = 8  # at once; archive.org is slow per file rather than per byte
 
 
 def fetch(url, path, refresh=False):
@@ -71,11 +76,13 @@ def fetch(url, path, refresh=False):
     if os.path.exists(path) and not refresh:
         return True
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Its own partial file, so builds in two checkouts can share the cache
+    part = "%s.part.%d.%d" % (path, os.getpid(), threading.get_ident())
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(url, timeout=60) as r, open(path + ".part", "wb") as f:
+            with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as f:
                 f.write(r.read())
-            os.replace(path + ".part", path)
+            os.replace(part, path)
             return True
         except Exception as e:  # noqa: BLE001 - any failure just means another try
             print("  retry %s: %s" % (os.path.basename(path), e), file=sys.stderr)
@@ -413,6 +420,7 @@ def candidates(args):
             print("no 7z tool or py7zr, skipping %s" % item, file=sys.stderr)
             continue
         sources.append((item, metadata_files(item, args.cache, args.refresh)))
+    wanted = []
     for order, (source, rows) in enumerate(sources):
         for url, path in rows:
             folder = category_of(path, source)
@@ -423,9 +431,14 @@ def candidates(args):
                 folder = "Apps"
             where = "zips" if source == "TOSEC" else os.path.join("sources", source)
             local = path.replace("/", "__") if source != "TOSEC" else leaf
-            zip_path = os.path.join(args.cache, where, local)
-            if not fetch(url, zip_path):
+            wanted.append((order, folder, leaf, url, os.path.join(args.cache, where, local)))
+    # Downloads overlap, but the images are read in order, as that decides duplicates
+    with concurrent.futures.ThreadPoolExecutor(DOWNLOADS) as pool:
+        got = [pool.submit(fetch, url, zip_path) for _, _, _, url, zip_path in wanted]
+        for (order, folder, leaf, url, zip_path), ok in zip(wanted, got):
+            if not ok.result():
                 print("  cannot download %s" % leaf, file=sys.stderr)
+                args.missing += 1
                 continue
             try:
                 parts = members(zip_path)
@@ -462,6 +475,18 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="only the first N titles (for testing)")
     ap.add_argument("--refresh", action="store_true", help="fetch the listings again")
     args = ap.parse_args()
+    args.missing = 0
+    # The image only depends on this script, adfs.py and the downloads, so a
+    # checkout with the same tools copies a finished one out of the cache
+    here = os.path.dirname(os.path.abspath(__file__))
+    key = hashlib.sha1(b"".join(open(os.path.join(here, f), "rb").read() for f in ("archive-hd.py", "adfs.py")))
+    key.update(str(args.limit).encode())
+    built = os.path.join(args.cache, "built", key.hexdigest()[:16] + ".hd")
+    if os.path.exists(built) and not args.refresh:
+        for ext in ("", ".txt"):
+            shutil.copyfile(built + ext, args.out + ext)
+        print("%s: copied from %s" % (args.out, built))
+        return
 
     titles = {}  # title key -> [folder, title, {disk: tree}, [sources]]
     seen = {}  # file hash -> title key that brought it
@@ -534,6 +559,11 @@ def main():
         f.write(image)
     with open(args.out + ".txt", "w") as f:
         f.write("\n".join(readme) + "\n")
+    if not args.missing:  # an image missing downloads should not outlive this build
+        os.makedirs(os.path.dirname(built), exist_ok=True)
+        for ext in (".txt", ""):  # the image last, as its being there means both are
+            shutil.copyfile(args.out + ext, built + ext + ".part")
+            os.replace(built + ext + ".part", built + ext)
     print("%s: %d titles, %d MB, %d byte map units; dropped %d by title and %d by content"
           % (args.out, done, len(image) >> 20, 1 << log2_bpmb, dropped["same title"], dropped["same bytes"]))
 
