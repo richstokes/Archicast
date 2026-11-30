@@ -106,6 +106,14 @@ scripts/run-flycast37.sh
 
 The ROM goes in `roms/riscos371/ROM371` (4194304 bytes, SHA-1 `c5fe0645e48894fb4b245abeefdc9a65d659af59`), and is downloaded from the same archive.org collection if missing. The software archive is included by default, as on 3.11; `--include-archive-software off` leaves it out.
 
+## Update a GDEMU SD card
+
+```bash
+scripts/update-sd.sh
+```
+
+Finds the card (a mounted volume with "dreamcast" in its name, or pass its path), rebuilds whichever of the 3.11 and 3.71 discs are already on it, and copies each new CDI over the old one in the same folder. Discs not on the card aren't added. `-n` shows what it found without building, `-s` skips the recompile, `-a off` leaves out the archive. macOS only.
+
 ## Further reading
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works and how to test it.
