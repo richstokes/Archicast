@@ -1,0 +1,23 @@
+# !Web against tests/webserver.py: the home page, then a redirect to a test page,
+# then a long page.
+# python3 tests/webserver.py 8124 &
+# DREAM_REPLAY=tests/rpc/net/web.replay ./build/archicast37-interp build/rpc371/rom.bin assets/cmos37.bin 72 /dev/null
+22 key 0 12 1
+22.1 key 0 12 0
+25 type filer_run resources:$.apps.!web\n
+30 key 4 7 1
+30.1 key 4 7 0
+40 shot build/rpc-web1.ppm
+41 key 3 11 1
+41.1 key 2 13 1
+41.2 key 2 13 0
+41.3 key 3 11 0
+42 type http://127.0.0.1:8124/old\n
+52 shot build/rpc-web2.ppm
+53 key 3 11 1
+53.1 key 2 13 1
+53.2 key 2 13 0
+53.3 key 3 11 0
+54 type http://127.0.0.1:8124/long\n
+64.1 key 6 15 0
+70 shot build/rpc-web3.ppm

@@ -1,0 +1,20 @@
+# Dreambox from the command line, against tests/boxserver.py: make a directory,
+# write a file through an open handle, read it back, save and load memory,
+# list, rename and delete. The last shot is the checked one.
+# python tests/boxserver.py <dcvmu.com service dir> 8099 build/box.token &   (with its .venv python)
+# DREAM_DREAMBOX=http://127.0.0.1:8099 DREAM_DREAMBOX_TOKEN=build/box.token DREAM_REPLAY=tests/rpc/net/dreambox.replay ./build/archicast37-interp build/rpc371/rom.bin assets/cmos37.bin 100 /dev/null
+22.00 key 0 12 1
+22.10 key 0 12 0
+25.00 type cdir dreambox:$.Work\n
+32.00 type spool dreambox:$.Work.Note\n
+36.00 type echo Hello from the Dreambox\n
+40.00 type spool\n
+44.00 type type dreambox:$.Work.Note\n
+50.00 type save dreambox:$.Work.Mem 8000 +9000\n
+58.00 type load dreambox:$.Work.Mem 20000\n
+66.00 type settype dreambox:$.Work.Note text\n
+70.00 type rename dreambox:$.Work.Mem dreambox:$.Work.Block\n
+76.00 type info dreambox:$.Work.*\n
+84.00 type delete dreambox:$.Work.Block\n
+90.00 type ex dreambox:$.Work\n
+98.00 shot build/rpc-box1.ppm

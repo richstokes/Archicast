@@ -216,6 +216,31 @@ def box_entries():
     return [MODULE_AT + 4 + labels[name] for name in names]
 
 
+# 3.71 keeps its printer modules in ROM but dormant, for !Printers to start.
+# The dumper registers with PDriverDP and uses PDumperSupport, so on that
+# machine the module starts them itself, before anything else.
+DORMANT_PRINTERS = [b"RMReInit PDumperSupport\0", b"RMReInit PDriverDP\0"]
+WAKE_PRINTERS = False
+
+
+def wake_printers():
+    if not WAKE_PRINTERS:
+        return []
+    items = []
+    for n in range(len(DORMANT_PRINTERS)):
+        items += [adr(0, f"wake_{n}"), 0xEF020005]  # ADR r0,command; SWI XOS_CLI
+    return items
+
+
+def printer_commands():
+    if not WAKE_PRINTERS:
+        return []
+    items = []
+    for n, command in enumerate(DORMANT_PRINTERS):
+        items += [f"wake_{n}", command]
+    return items
+
+
 def module_items():
     """Registers the pack, the printer dumper and the scrap variables !Scrap would set.
 
@@ -250,8 +275,10 @@ def module_items():
         offset("title"),
         offset("help"),
         offset("commands"),
+        *printer_commands(),  # here, where ADR reaches them from init
         "init",
         0xE92D4100,        # STMFD sp!,{r8,lr}
+        *wake_printers(),
         0xE3A0050F,        # MOV r0,#PACK_BASE
         0xEF061B40,        # SWI XResourceFS_RegisterFiles
         0xE3A00102,        # MOV r0,#&80000000 (add a dumper)
@@ -405,7 +432,8 @@ def main():
     rom_dir, out = sys.argv[1], Path(sys.argv[2])
     apps = load_apps(ROOT / "build" / "upstream")
     if "--machine=rpc" in sys.argv[3:]:
-        MODULE_AT, ROM_END = RPC_MODULE_AT, RPC_ROM_END
+        global WAKE_PRINTERS
+        MODULE_AT, ROM_END, WAKE_PRINTERS = RPC_MODULE_AT, RPC_ROM_END, True
         # Lander writes straight to the Archimedes screen address and Tertis
         # aborts in its loader, so the two games stay with 3.11. They are also
         # the only apps with native units, which the Risc PC layer has no need

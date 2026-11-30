@@ -1,0 +1,32 @@
+# Dreambox on the icon bar, against tests/boxserver.py with a linked token:
+# start it (icon and drive window), click the icon, open the menu, quit, then
+# start it twice, which leaves one icon. Shots are for looking at, not checked.
+22.00 key 0 12 1
+22.10 key 0 12 0
+25.00 type filer_run resources:$.apps.!dreambox\n
+28.00 key 4 7 1
+28.10 key 4 7 0
+47.00 shot build/rpc-boxbar1.ppm
+52.20 move -1200 1200
+55.00 move 57 -18
+57.00 button 1
+57.10 button 0
+67.20 move 0 0
+68.00 button 2
+68.10 button 0
+72.00 shot build/rpc-boxbar2.ppm
+72.20 move 0 -21
+74.00 button 1
+74.10 button 0
+78.00 shot build/rpc-boxbar3.ppm
+79.00 key 0 12 1
+79.10 key 0 12 0
+82.00 type filer_run resources:$.apps.!dreambox\n
+85.00 key 4 7 1
+85.10 key 4 7 0
+92.00 key 0 12 1
+92.10 key 0 12 0
+95.00 type filer_run resources:$.apps.!dreambox\n
+98.00 key 4 7 1
+98.10 key 4 7 0
+107.00 shot build/rpc-boxbar4.ppm

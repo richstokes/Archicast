@@ -456,6 +456,10 @@ int main(int argc, char **argv)
 		replay = fopen(getenv("DREAM_REPLAY"), "r");
 		replay_read();
 	}
+	/* A send on a refused connection raises SIGPIPE on the Mac, which killed the
+	 * harness when Dreambox started with no server. KOS has no such signal, and
+	 * the error code is what the guest should see. */
+	signal(SIGPIPE, SIG_IGN);
 	if (getenv("DREAM_WATCHDOG")) {
 		signal(SIGALRM, watchdog);
 		alarm((unsigned)atoi(getenv("DREAM_WATCHDOG")));

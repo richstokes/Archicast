@@ -69,11 +69,16 @@ typedef struct {
 	char url[MAX_URL];
 } page_t;
 
-#define USER_AGENT "Archicast/1.0 (RISC OS 3.11; Dreamcast)"
+#ifdef MACH_RPC
+#define OS_NAME "RISC OS 3.71"
+#else
+#define OS_NAME "RISC OS 3.11"
+#endif
+#define USER_AGENT "Archicast/1.0 (" OS_NAME "; Dreamcast)"
 
 static const char home_page[] =
 	"<title>Archicast Browser</title><h1>Archicast Browser</h1>"
-	"<p>A small web browser for RISC OS 3.11 on the Dreamcast. Type an address in the bar "
+	"<p>A small web browser for " OS_NAME " on the Dreamcast. Type an address in the bar "
 	"above and press Return.</p>"
 	"<form action=\"https://lite.duckduckgo.com/lite/\"><input name=q> <input type=submit value=Search></form>"
 	"<h2>Try these</h2><ul>"

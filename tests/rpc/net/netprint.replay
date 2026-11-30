@@ -1,0 +1,15 @@
+# Open !NetPrint and press Test page. With no printer set that stops with an error, which
+# is the checked case. Set DREAM_PRINTER to tests/printserver.py to get a page out:
+# python3 tests/printserver.py 8631 build/job/p &
+# DREAM_PRINTER=127.0.0.1:8631/ipp/print DREAM_REPLAY=tests/rpc/net/netprint.replay ./build/archicast37-interp build/rpc371/rom.bin assets/cmos37.bin 92 /dev/null
+22.00 key 0 12 1
+22.10 key 0 12 0
+25.00 type filer_run resources:$.apps.!netprint\n
+30.00 key 4 7 1
+30.10 key 4 7 0
+40.00 shot build/rpc-np1.ppm
+40.20 move -1200 1200
+42.00 move 247 -149
+44.00 button 1
+44.10 button 0
+90.00 shot build/rpc-np2.ppm
