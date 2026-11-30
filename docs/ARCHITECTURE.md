@@ -604,6 +604,10 @@ Not done, and why it's still a PoC:
 
 - Hardware has only had the four scripted runs above. Writing to a real card, the format prompt, typing and booting from a disc are all untested on 3.71
 - The software archive is in the 3.71 CDI by default, as on 3.11. 11/29 update: it mounts as `:5` with a card and lists on the recompiled harness, and in Flycast the CDI found it on the CD (`archive: 475776 sectors`) and put Archive on the icon bar. Pac-Mania runs off it into its attract mode. Lemmings doesn't: a black screen and ~49,000 data aborts at `0x3400000`. I think it writes the old Archimedes video chip directly, which faults on a Risc PC. Nothing else off the archive has been tried on 3.71, and nothing on a console
+- 11/29, the two titles the archive marks as Risc PC versions, on the harness:
+  - Lemmings 2 (SA Version) gets through the Psygnosis and DMA Design intros to "Please wait" with no aborts, but hadn't reached its menu by 76s. It ran ~840 billion interpreted instructions in that time, so most likely a busy wait; on the harness that's ~10 minutes of wall time
+  - Gods (R-Comp, 2001) shows its credits and the Passwords screen, then stops with "abort on data transfer at &00030594": one write to `0x3400000` from IRQ mode
+  - Of note is that 3.71's own page table leaves `0x034xxxxx` unmapped and puts VIDC20 at logical `0x03500000` (`DREAM_L1=1` prints it), so a Risc PC faults on the same write. Open question: whether the kernel's abort handler is meant to translate those old VIDC writes and something in our CPU model breaks that path, or whether these games expect a compatibility module a Risc PC owner would have loaded
 - No floppy controller is modelled (the Risc PC's is an 82077, not the WD1772 `src/fdc.c` speaks), and the serial and parallel ports read as empty
 - Sound goes out as 8-bit log through the same path as 3.11, but nobody has listened to it. 16-bit sound is not handled
 - Only modes up to 256 colours are presented
