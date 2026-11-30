@@ -90,8 +90,9 @@ Controls: mouse left/right/middle are Select/Menu/Adjust. On a controller, stick
 Boots to the desktop in Flycast in ~27s, and on a real Dreamcast under dcload in ~35s, where it read an SD card and pinged the gateway. **Still a PoC**: four scripted console runs, nothing by hand yet.
 
 - **Hard disc**: an SD card is ADFS `:4`, as on 3.11, and the software archive mounts beside it
-- **Network**: comes up by itself with a Broadband Adapter. `!Ping`, `!Web`, `!NetSetup`, `!NetTime`, `!NetPrint`, `!Find` and `!Dreambox` are in Apps, with `!Logo`
-- **Not there**: Lander and Tertis, which don't run on a Risc PC, and the floppy
+- **Network**: comes up by itself with a Broadband Adapter
+- **Apps**: all ten bundled apps are in Apps, Lander and Tertis included, the games as native code like on 3.11. Each has been run against its test server or played on the harness; on hardware only Ping has, so far
+- **Not there**: the floppy
 - **Speed**: ROM code that the scripted sessions under `tests/rpc` exercise is native (~96% of those sessions). Anything they never touched is interpreted
 
 3.7 only runs on a Risc PC, so it has its own machine layer, [src/rpc/mach.c](src/rpc/mach.c). The recompiler, interpreter, clock chip, IDE driver, network stack, bundled apps and both platforms are the same code as 3.11. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#risc-os-371).

@@ -1,0 +1,23 @@
+# Lander and Tertis from the Apps window: fly, quit with Escape, then a game
+# of Tertis with a piece moved and dropped. A running game's timing differs
+# between the interpreter and native units, so only the end of Lander's flight is
+# checked; make rpc-check skips shots named with "play".
+click 82 452
+dclick 330 107
+wait 10
+click 300 200
+wait 4
+shot build/s-games1.ppm
+key 0 0
+wait 4
+key 5 15
+wait 2
+click 82 452
+dclick 330 232
+wait 16
+shot build/s-games-play.ppm
+key 5 15
+wait 8
+key 4 8
+key 6 5
+wait 5

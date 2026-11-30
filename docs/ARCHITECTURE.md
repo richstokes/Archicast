@@ -534,11 +534,33 @@ The module is the same hand-assembled one. 3.71 has ~350KB unused before its che
 
 The kernel maps a second image of the ROM at `0x3C00000`, which nothing uses, so `src/rpc/mach.c` shows the pack there and `PACK_BASE` stays what it was. The platform reports the size of `rom.bin` (`plat_rom_bytes`), so the all-interpreted harness needs no generated table to find the pack.
 
-Lander and Tertis are left out. Lander writes straight to `0x1FD8000`, the Archimedes screen address, and aborts; Tertis aborts in its loader. With them gone no app has a native unit, so the Risc PC layer has no overlay code at all, and the pack is 82KB.
+3.71 keeps PDriverDP, PDumperSupport and the other printer modules in ROM but Dormant, for `!Printers` to start, so `!NetPrint` said "No current printer driver selected". On 3.71 the module runs `*RMReInit PDumperSupport` and `*RMReInit PDriverDP` before it registers the dumper. The 3.11 module is byte for byte what it was.
+
+### The games on 3.71 (11/29)
+
+Both games poke the screen at fixed Archimedes addresses, so each needs a small change for 3.71, kept in an `rpc` block in its `app.json` and applied by `mkapps.py --machine=rpc` (and by `armxlat.py`, so the units' instruction guards match):
+
+- Tertis reads the start of screen memory from `&164` in 52 places, an undocumented 3.11 kernel word. 3.71 keeps a physical address there (`&10005000`), which aborts. Its `!Run` fixes the screen at 160K, and 3.71's screen memory ends at `&5000000`, so each `MOV rX,#&164` / `LDR rY,[rX]` becomes `MOV rX,#&5000000` / `SUB rY,rX,#&28000`. Every site was checked to be that pattern, and the build stops if one isn't
+- Lander keeps three literal screen addresses (`&1FD9400`, `&1FED400`), 3.11's `&1FD8000` plus an offset. They move up `&3000000`, to the same place in 3.71's 160K screen
+
+Then the Risc PC layer got 3.11's bundled app units: `app_find`, the overlay region, the per-game frame period and controller map. `build-dc37.sh` links the units against the ELF as `build-dc.sh` does (Lander 100KB, Tertis 832KB). Adding them costs the 1.1MB overlay region, so ~3MB of heap is left with the network up.
+
+On the harness both play: Tertis to a score with its music going, Lander flies, quits with Escape to a clean desktop and runs again. In Flycast Lander's first frame has the harness's sum, and Tertis's title came up from its unit. Not run on a console. As on 3.11, both assume the screen is exactly 160K; a desktop in a bigger mode would put it somewhere else.
+
+Of note is that a running game's timing differs between native units and the interpreter, so a mid game shot isn't comparable between the two harnesses. `make rpc-check` skips shots named with `play`.
+
+### Network apps on 3.71 (11/29)
+
+All run against the test servers from 3.11, with replays under `tests/rpc/net` (kept out of `make rpc-check` as they need the servers; each says how to run it):
+
+- `!NetTime` set the clock to 10:00:00 from `tests/ntpserver.py` with `-8`, and `*Time` read 10:00:11 nine seconds later, as on 3.11
+- `!Web` followed a redirect to `tests/webserver.py`'s test page and loaded its long page. Its home page and User-Agent now name the OS they run on
+- `!NetPrint` sent the test page to `tests/printserver.py`: 1368 rows with ink, the same as 3.11, and the decoded page looks right
+- `!Dreambox` against the real dcvmu.com service: the command line session (directories, spool, save and load, rename, delete) and the icon bar task (menu, Quit, starting twice) both behave as on 3.11. With no server it reports that it lost touch. That used to kill the harness with SIGPIPE, on 3.11 too; the harness now ignores the signal
 
 ### Results (11/20)
 
-`make rpc-check` runs every replay under `tests/rpc` on the all-interpreted harness and on the recompiled one, each with a blank card, and wants the same screen sum at every shot. All ten match:
+`make rpc-check` runs every replay under `tests/rpc` on the all-interpreted harness and on the recompiled one, each with a blank card, and wants the same screen sum at every shot. All eleven match:
 
 | Session | What it does |
 | --- | --- |
@@ -547,6 +569,7 @@ Lander and Tertis are left out. Lander writes straight to `0x1FD8000`, the Archi
 | `cli`, `keys` | F12, `*Modules`, `*Show`, `*Cat`, a BASIC program |
 | `hd` | `*CDir`, `*Save`, `*Cat`, `*Free`, `*Verify` on the card. A second boot found the file, and `*Verify` said OK |
 | `bundled` | `!Logo`, `!Web`, `!Ping`, `!Find`, `!NetSetup`, `!NetTime` |
+| `games` | Lander flown and quit, then a game of Tertis (11/29) |
 
 The recompiled harness interprets ~4% of what the interpreter does in those sessions (32M of 712M instructions in `draw`), and about half of that is start up.
 
@@ -580,7 +603,6 @@ Harness switches added for this, all on `build/archicast37-interp`: `DREAM_BREAK
 Not done, and why it's still a PoC:
 
 - Hardware has only had the four scripted runs above. Writing to a real card, the format prompt, typing and booting from a disc are all untested on 3.71
-- Dreambox, NetPrint and NetTime start, but none has talked to its server from 3.71. The harness dies of SIGPIPE when Dreambox is run with no server
 - The software archive mounts as `:5` and lists, but nothing off it has been run. `scripts/build-dc37.sh` includes it by default, as the 3.11 build does
 - No floppy controller is modelled (the Risc PC's is an 82077, not the WD1772 `src/fdc.c` speaks), and the serial and parallel ports read as empty
 - Sound goes out as 8-bit log through the same path as 3.11, but nobody has listened to it. 16-bit sound is not handled

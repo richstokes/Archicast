@@ -250,6 +250,17 @@ void swi_insn(u32 pc)
 	swi_ring[swi_pos & 63].r2 = R(2);
 	swi_ring[swi_pos & 63].mode = mode5;
 	swi_pos++;
+#ifndef __sh__
+	{
+		/* DREAM_SWI_USER=1 logs every SWI made from user mode, which is what an
+		 * application does, without the kernel's own in between */
+		static int user_log = -1;
+		if (user_log < 0)
+			user_log = getenv("DREAM_SWI_USER") != 0;
+		if (user_log && mode5 == 0x10 - 0x10)
+			plat_log("uswi %07X %06X r0=%08X r1=%08X r2=%08X\n", pc, num, R(0), R(1), R(2));
+	}
+#endif
 #ifdef SWI_TRACE
 	if ((num & 0xFDFFFF) == SWI_TRACE)
 		plat_log("swi %06X at pc=%07X r0=%08X r1=%08X r14=%08X\n", num, pc, R(0), R(1), R(14));
@@ -282,6 +293,10 @@ static void data_abort(u32 addr, u32 status)
 	abort_count++;
 	if (abort_count <= 8)
 		plat_log("data abort at pc=%07X addr=%08X fsr=%02X mode=%02X\n", C->cur, addr, status, mode5);
+#ifndef __sh__
+	if (getenv("DREAM_ABORT_STOP"))
+		plat_fatal("stopping at the first data abort\n");
+#endif
 	cp15.far = addr;
 	cp15.fsr = status;
 	take_exception(7, C->cur + 8, 0);
@@ -761,9 +776,12 @@ void mach_key(int row, int col, int down)
 	kb_send((u8)scan);
 }
 
+/* Key codes for the controller while an app that wants them runs, or null */
+static const u8 *app_pad, *pad_map;
+
 const u8 *mach_pad_map(void)
 {
-	return 0;
+	return pad_map;
 }
 
 void mach_mouse(int dx, int dy, int buttons)
@@ -1258,11 +1276,78 @@ static block_fn table_find(const block_t *table, u32 mask, u32 key)
 }
 
 /* Recompiled blocks are keyed by ROM address; anything else is interpreted */
+/* --- bundled app units ---
+ * The same scheme as ../mach.c: a game recompiled ahead of time is one unit,
+ * loaded into the overlay region when its task jumps to the entry point, and
+ * only entered at an address whose instruction is still the one it was built
+ * from. Games tied to the display get their own vertical sync period. */
+static int ov_unit = -1;
+static const ov_header_t *ov_header;
+static u32 ov_loads, app_frame_us;
+static u8 app_running[8];
+
+static void overlay_use(int unit, u32 pc)
+{
+	if (ov_unit == unit)
+		return;
+	ov_unit = unit;
+	plat_log("overlay %d for pc=%07X\n", unit, pc);
+	ov_header = plat_overlay_load(unit);
+	ov_loads++;
+}
+
+static block_fn app_find(u32 pc, u32 word)
+{
+	u32 i;
+	for (i = 0; i < ov_app_count; i++) {
+		const ov_app_t *a = &ov_apps[i];
+		u32 mask, slot;
+		if (pc < a->start || pc >= a->end)
+			continue;
+		if (pc == a->entry && word == a->entry_word)
+			app_running[i] = 1;
+		if (!app_running[i])
+			continue;
+		overlay_use((int)a->unit, pc);
+		mask = ov_header->mask;
+		for (slot = ((pc >> 2) * 2654435761u) >> 8 & mask;; slot = (slot + 1) & mask) {
+			const block_t *b = &ov_header->table[slot];
+			if (!b->fn)
+				break;
+			if (b->key == pc) {
+				if (ov_header->guard[slot] == word) {
+					app_frame_us = a->frame_us;
+					app_pad = a->pad[0] == PAD_NONE ? 0 : a->pad;
+					return b->fn;
+				}
+				break;
+			}
+		}
+		app_running[i] = 0;
+	}
+	return 0;
+}
+
+/* The next frame's period, which a game that was running in the last one sets */
+static u32 frame_period(void)
+{
+	u32 period = app_frame_us ? app_frame_us : 20000;
+	app_frame_us = 0;
+	pad_map = app_pad;
+	app_pad = 0;
+	return period;
+}
+
 static block_fn find_block(u32 pc)
 {
 	if (!mach_code_page(pc))
 		return prefetch_abort;
 #ifndef ARM_INTERP_ALL
+	if (pc < ROM_BASE && ov_app_count) {
+		block_fn fn = app_find(pc, mach_peek(pc));
+		if (fn)
+			return fn;
+	}
 	if (block_table_mask) {
 		/* Blocks have their ROM address compiled in, so the start up code, which
 		 * runs from the image at zero and then from a mapping of physical memory,
@@ -1382,7 +1467,7 @@ static void io_sync(void)
 	uint64_t now = time_sync();
 	if (now >= next_frame_us && !frame_due) {
 		frame_due = 1;
-		next_frame_us = now + 20000;
+		next_frame_us = now + frame_period();
 		C->budget = 0;
 	}
 	sound_tick(now);
@@ -1398,7 +1483,7 @@ static void machine_tick(void)
 	}
 	if (now >= next_frame_us || frame_due) {
 		if (!frame_due)
-			next_frame_us = now + 20000;
+			next_frame_us = now + frame_period();
 		frame_due = 0;
 		/* The machine stands still while the platform presents, which takes
 		 * anything from nothing to 30ms on a console: the timers and the sound
@@ -1423,7 +1508,7 @@ static void machine_tick(void)
 					t0_owed = 6000;
 			}
 		}
-		next_frame_us = now + 20000;
+		next_frame_us = now + frame_period();
 		flyback_end_us = now + 2000;
 		flyback = 1;
 		iomd.irqa |= IRQA_FLYBACK;
@@ -1504,6 +1589,18 @@ void mach_dump(void)
 	if (getenv("DREAM_L1"))
 		for (i = 0x30; i < 0x48; i++)
 			plat_log("l1[%03X]=%08X\n", i, phys_ld32((cp15.ttb & 0xFFFFC000u) + i * 4));
+#endif
+#ifndef __sh__
+	if (getenv("DREAM_ZDUMP")) {
+		/* Zero page words that point into the given range, as hex lo-hi */
+		u32 lo = 0, hi = 0;
+		sscanf(getenv("DREAM_ZDUMP"), "%x-%x", &lo, &hi);
+		for (i = 0; i < 0x4000; i += 4) {
+			u32 v = mach_peek(i);
+			if (v >= lo && v < hi)
+				plat_log("zero %04X = %08X\n", i, v);
+		}
+	}
 #endif
 	plat_log("mode=%02X psr=%08X control=%08X ttb=%08X dacr=%08X\n", mode5, cpsr_get(), cp15.control,
 		cp15.ttb, cp15.dacr);
@@ -1652,7 +1749,7 @@ u32 mach_rom_misses(void)
 
 u32 mach_overlay_loads(void)
 {
-	return 0;
+	return ov_loads;
 }
 
 void mach_stop(void)

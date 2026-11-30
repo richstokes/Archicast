@@ -11,7 +11,7 @@ from pathlib import Path
 
 import re
 
-from mkapps import box_entries, load_apps
+from mkapps import box_entries, load_apps, rpc_patch
 from romscan import ENTRIES, ROM_BASE, SKIP_MODULES, find_chain, module_info, plausible, sweep, walk, word
 from scorpress import unpack
 
@@ -772,6 +772,7 @@ def app_unit(number, unit, unit_funcs, image):
     for name, _, _, src in unit_funcs:
         body = "\n".join(src)
         body = re.sub(r"TAIL\(dispatch\(\(", "TAIL(app_jump((", body)
+        body = re.sub(r"TAIL\(dispatch\(PC_OF\(", "TAIL(app_jump(PC_OF(", body)
         body = inline_memory(body)
         body = re.sub(r"C->r\[(\d+)\]", lambda m: f"C->s[{slot(int(m.group(1)))}]", body)
         text.append(f"static void {name}(u32 _u){{\n{body}\n}}\n")
@@ -801,9 +802,13 @@ def main():
         RAM_IMAGES.clear()
     rom = bytearray(image[:ROM_BYTES])
     # BASIC apps are data in the pack, with nothing to recompile
-    # 3.71's pack holds no apps with code of their own (tools/mkapps.py)
-    apps = [] if RPC else [app for app in load_apps(Path(__file__).resolve().parent.parent / "build" / "upstream")
-                           if "code" in app]
+    apps = [app for app in load_apps(Path(__file__).resolve().parent.parent / "build" / "upstream")
+            if "code" in app and (not RPC or "rpc" in app)]
+    if RPC:
+        # The same changes tools/mkapps.py makes to the 3.71 pack, or the units'
+        # instruction guards would never match what is in memory
+        for app in apps:
+            rpc_patch(app)
     for offset, (old, new) in ROM_PATCHES.items():
         if word(rom, offset) != old:
             raise SystemExit(f"ROM patch at {offset:#x} does not match this ROM")

@@ -4,64 +4,64 @@
 23.15 button 1
 23.30 button 0
 24.05 move -1200 1200
-24.95 move 220 -248
-25.44 button 1
-25.54 button 0
-25.69 button 1
-25.79 button 0
-32.94 type REPEAT 4 [FD 100 RT 90]\n
-39.66 shot build/s-b1.ppm
-39.76 move -1200 1200
-40.66 move 55 -18
-40.90 button 1
-41.05 button 0
-41.80 move -1200 1200
-42.70 move 157 -165
+24.95 move 30 -206
+25.29 button 1
+25.39 button 0
+25.54 button 1
+25.64 button 0
+32.79 type REPEAT 4 [FD 100 RT 90]\n
+39.51 shot build/s-b1.ppm
+39.61 move -1200 1200
+40.51 move 55 -18
+40.76 button 1
+40.91 button 0
+41.66 move -1200 1200
+42.56 move 30 -123
+42.85 button 1
+42.95 button 0
 43.10 button 1
 43.20 button 0
-43.35 button 1
-43.45 button 0
-52.60 shot build/s-b2.ppm
-52.70 move -1200 1200
-53.60 move 55 -18
-53.85 button 1
-54.00 button 0
-54.75 move -1200 1200
-55.65 move 30 -165
-55.97 button 1
-56.07 button 0
-56.22 button 1
-56.32 button 0
-61.47 move -1200 1200
-62.37 move 55 -18
-62.62 button 1
-62.77 button 0
-63.52 move -1200 1200
-64.42 move 93 -248
-64.83 button 1
-64.93 button 0
-65.08 button 1
-65.18 button 0
-70.33 type edit\n
-76.53 shot build/s-b3.ppm
-76.63 move -1200 1200
-77.53 move 55 -18
-77.78 button 1
-77.93 button 0
-78.68 move -1200 1200
-79.58 move 93 -206
-79.96 button 1
-80.06 button 0
-80.21 button 1
-80.31 button 0
-85.46 move -1200 1200
-86.36 move 55 -18
-86.61 button 1
-86.76 button 0
-87.51 move -1200 1200
-88.41 move 157 -206
-88.83 button 1
-88.93 button 0
-89.08 button 1
-89.18 button 0
-94.33 shot build/s-b4.ppm
+52.35 shot build/s-b2.ppm
+52.45 move -1200 1200
+53.35 move 55 -18
+53.60 button 1
+53.75 button 0
+54.50 move -1200 1200
+55.40 move 93 -165
+55.76 button 1
+55.86 button 0
+56.01 button 1
+56.11 button 0
+61.26 move -1200 1200
+62.16 move 55 -18
+62.41 button 1
+62.56 button 0
+63.31 move -1200 1200
+64.21 move 93 -248
+64.62 button 1
+64.72 button 0
+64.87 button 1
+64.97 button 0
+70.12 type edit\n
+76.32 shot build/s-b3.ppm
+76.42 move -1200 1200
+77.32 move 55 -18
+77.56 button 1
+77.71 button 0
+78.46 move -1200 1200
+79.36 move 157 -206
+79.79 button 1
+79.89 button 0
+80.04 button 1
+80.14 button 0
+85.29 move -1200 1200
+86.19 move 55 -18
+86.44 button 1
+86.59 button 0
+87.34 move -1200 1200
+88.24 move 220 -206
+88.70 button 1
+88.80 button 0
+88.95 button 1
+89.05 button 0
+94.20 shot build/s-b4.ppm

@@ -427,6 +427,81 @@ def patch_rom(rom):
     return bytes(rom)
 
 
+def encode_imm(value):
+    """An ARM data processing immediate for value, or None."""
+    for rot in range(16):
+        v = ((value << (rot * 2)) | (value >> (32 - rot * 2))) & 0xFFFFFFFF if rot else value
+        if v < 256:
+            return rot << 8 | v
+    return None
+
+
+def patch_screen_base(data, top, size):
+    """Point an Archimedes game's reads of the 3.11 kernel's &164 at its screen.
+
+    3.11 keeps the start of screen memory at &164, and games that bank switch
+    read it directly (MOV rX,#&164 then LDR rY,[rX]). 3.71 keeps a physical
+    address there, which aborts. The screen's logical start is top-size once
+    the game's !Run has fixed the size, so each pair becomes MOV rX,#top and
+    SUB rY,rX,#size. Every read has to be that pattern, or the build stops.
+    """
+    data = bytearray(data)
+    w = lambda o: struct.unpack_from("<I", data, o)[0]
+    mov_top, sub_size = encode_imm(top), encode_imm(size)
+    assert mov_top is not None and sub_size is not None
+    count = 0
+    for o in range(0, len(data) - 7, 4):
+        i = w(o)
+        if i & 0xFFEF0FFF != 0xE3A00F59:
+            continue
+        rx = (i >> 12) & 15
+        for k in range(1, 6):
+            j = w(o + 4 * k)
+            ldr = j & 0xFFF00FFF == 0xE5900000 and (j >> 16) & 15 == rx
+            ldm = j & 0xFFFF0000 == 0xE8900000 | rx << 16 and bin(j & 0xFFFF).count("1") == 1
+            if ldr or ldm:
+                ry = (j >> 12) & 15 if ldr else (j & 0xFFFF).bit_length() - 1
+                struct.pack_into("<I", data, o, 0xE3A00000 | rx << 12 | mov_top)
+                struct.pack_into("<I", data, o + 4 * k, 0xE2400000 | rx << 16 | ry << 12 | sub_size)
+                count += 1
+                break
+            if rx in ((j >> 16) & 15, j & 15, (j >> 12) & 15, (j >> 8) & 15) or (j >> 25) & 7 == 5:
+                sys.exit(f"read of &164 at offset {o:#x} is not a plain load")
+        else:
+            sys.exit(f"read of &164 at offset {o:#x} has no load after it")
+    return bytes(data), count
+
+
+def move_words(data, lo, hi, delta):
+    """Add delta to every aligned word in [lo, hi): fixed screen addresses that a
+    game keeps as literals. The range has to be narrow enough to hit only those."""
+    data = bytearray(data)
+    count = 0
+    for o in range(0, len(data) - 3, 4):
+        v = struct.unpack_from("<I", data, o)[0]
+        if lo <= v < hi:
+            struct.pack_into("<I", data, o, (v + delta) & 0xFFFFFFFF)
+            count += 1
+    return bytes(data), count
+
+
+def rpc_patch(app):
+    """Changes an Archimedes app needs to run on 3.71, from its app.json."""
+    rpc = app.get("rpc", {})
+    if "move_words" in rpc:
+        lo, hi, delta = (int(v, 16) for v in rpc["move_words"])
+        for entry in app["files"]:
+            if entry["name"] == app["code"]["file"]:
+                entry["data"], count = move_words(entry["data"], lo, hi, delta)
+                print(f"{app['name']}: {count} screen addresses moved for 3.71")
+    if "screen_base" in rpc:
+        top, size = (int(v, 16) for v in rpc["screen_base"])
+        for entry in app["files"]:
+            if entry["name"] == app["code"]["file"]:
+                entry["data"], count = patch_screen_base(entry["data"], top, size)
+                print(f"{app['name']}: {count} reads of the screen base patched for 3.71")
+
+
 def main():
     global MODULE_AT, ROM_END
     rom_dir, out = sys.argv[1], Path(sys.argv[2])
@@ -434,11 +509,10 @@ def main():
     if "--machine=rpc" in sys.argv[3:]:
         global WAKE_PRINTERS
         MODULE_AT, ROM_END, WAKE_PRINTERS = RPC_MODULE_AT, RPC_ROM_END, True
-        # Lander writes straight to the Archimedes screen address and Tertis
-        # aborts in its loader, so the two games stay with 3.11. They are also
-        # the only apps with native units, which the Risc PC layer has no need
-        # to load as a result.
-        apps = [app for app in apps if "code" not in app]
+        # Games go in only with the changes a Risc PC needs ("rpc" in app.json)
+        apps = [app for app in apps if "code" not in app or "rpc" in app]
+        for app in apps:
+            rpc_patch(app)
     pack = build_pack(apps)
     patched = patch_rom(load_rom(rom_dir))
     out.mkdir(exist_ok=True)

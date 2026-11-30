@@ -1,16 +1,16 @@
 # The bundled apps: Logo, Web, Ping, Find and the network set up windows
 click 82 452
-dclick 330 107
+dclick 45 170
 wait 6
 type REPEAT 4 [FD 100 RT 90]\n
 wait 4
 shot build/s-b1.ppm
 click 82 452
-dclick 235 232
+dclick 45 295
 wait 8
 shot build/s-b2.ppm
 click 82 452
-dclick 45 232
+dclick 140 232
 wait 4
 click 82 452
 dclick 140 107
@@ -19,9 +19,9 @@ type edit\n
 wait 5
 shot build/s-b3.ppm
 click 82 452
-dclick 140 170
+dclick 235 170
 wait 4
 click 82 452
-dclick 235 170
+dclick 330 170
 wait 4
 shot build/s-b4.ppm

@@ -267,20 +267,23 @@ rpc-trace: rpc-rom build/archicast37-interp
 	done
 
 # Every replay on the recompiled harness against the all-interpreted one: the
-# screen sums at each shot have to be the same
+# screen sums at each shot have to be the same, bar shots named with "play",
+# which catch a game mid run, where the two builds' timing differs
 rpc-check: build/archicast37-interp $(RPC_DIR)/archicast-host
 	@fail=0; for r in $(RPC_REPLAYS); do \
 		s=$$(awk '$$1+0 > m {m = $$1+0} END {print int(m) + 3}' $$r); \
-		a=$$($(RPC_RUN) DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
-		b=$$($(RPC_RUN) DREAM_REPLAY=$$r $(RPC_DIR)/archicast-host $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
+		a=$$($(RPC_RUN) DREAM_REPLAY=$$r ./build/archicast37-interp $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep "sum=" | grep -v play | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
+		b=$$($(RPC_RUN) DREAM_REPLAY=$$r $(RPC_DIR)/archicast-host $(RPC_DIR)/rom.bin assets/cmos37.bin $$s /dev/null 2>&1 | grep "sum=" | grep -v play | grep -oE "sum=[0-9A-F]+" | tr '\n' ' '); \
 		if [ -n "$$a" ] && [ "$$a" = "$$b" ]; then echo "ok $$r $$a"; else echo "FAIL $$r: interpreted $$a recompiled $$b"; fail=1; fi; \
 	done; exit $$fail
 
 rpc-gen: rpc-trace
 	python3 tools/armxlat.py $(RPC_DIR)/rom.bin $(RPC_GEN) --machine rpc --trace $(RPC_DIR)/boot
 
-RPC_XLAT_SRC = $(wildcard $(RPC_GEN)/xlat_*.c) $(wildcard $(RPC_GEN)/ov_index.c)
-RPC_XLAT_HOST = $(patsubst $(RPC_GEN)/%.c,$(RPC_DIR)/host/%.o,$(RPC_XLAT_SRC))
+RPC_XLAT_SRC = $(wildcard $(RPC_GEN)/xlat_*.c)
+# Bundled app units: linked in on the harness, overlays from disc on the console
+RPC_OV_SRC = $(wildcard $(RPC_GEN)/ov_*.c)
+RPC_XLAT_HOST = $(patsubst $(RPC_GEN)/%.c,$(RPC_DIR)/host/%.o,$(RPC_XLAT_SRC) $(RPC_OV_SRC))
 
 $(RPC_DIR)/host/%.o: $(RPC_GEN)/%.c src/cpu.h
 	@mkdir -p $(RPC_DIR)/host
@@ -297,6 +300,7 @@ $(RPC_DIR)/archicast-host: $(RPC_XLAT_HOST) $(RPC_HOSTOBJ)/mach.o $(RPC_HOSTOBJ)
 RPC_DCOBJ = $(RPC_DIR)/dc
 RPC_DCFLAGS = $(DCFLAGS) -DMACH_RPC -DRAM_SIZE=0x400000u -DARM_INTERP $(if $(HW_LOG),-DHW_LOG) $(if $(HW_NO_NET),-DHW_NO_NET)
 RPC_XLAT_DC = $(patsubst $(RPC_GEN)/%.c,$(RPC_DCOBJ)/%.o,$(RPC_XLAT_SRC))
+RPC_OV_DC = $(patsubst $(RPC_GEN)/%.c,$(RPC_DCOBJ)/%.o,$(filter-out $(RPC_GEN)/ov_index.c,$(RPC_OV_SRC)))
 
 $(RPC_DCOBJ)/%.o: $(RPC_GEN)/%.c src/cpu.h
 	@mkdir -p $(RPC_DCOBJ)
@@ -338,7 +342,7 @@ $(RPC_DC_OPTS):
 	@touch $@
 $(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/interp.o: $(RPC_DC_OPTS)
 
-rpc-dc: $(RPC_DIR)/archicast.elf
+rpc-dc: $(RPC_DIR)/archicast.elf $(RPC_OV_DC)
 
 $(RPC_DIR)/archicast.elf: $(RPC_XLAT_DC) $(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/interp.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/images.o $(RPC_DCOBJ)/tls.o $(RPC_DCOBJ)/net_dc.o $(patsubst %,$(RPC_DCOBJ)/%.o,$(RPC_SHARED))
 	kos-cc -o $@ $^ -lppp -lmbedtls -lmbedx509 -lmbedcrypto -Wl,--wrap=realloc -Wl,-Map,$(RPC_DIR)/archicast.map

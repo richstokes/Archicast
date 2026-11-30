@@ -31,6 +31,22 @@ set +u; source "${KOS_ENV:-$HOME/.local/share/dreamcast/kos/environ.sh}"; set -u
 make -j"$(getconf _NPROCESSORS_ONLN)" rpc-dc RPC_VER="$ver" ${DC_MAKE_ARGS:-}
 mkdir -p "$dir/disc" dist
 cp "$dir/rom.bin" "$dir/disc/rom.bin"
+# Bundled app units run at a fixed address inside the ELF, so they link against it
+# last, as in scripts/build-dc.sh
+region=0x$(sh-elf-nm "$dir/archicast.elf" | awk '$3 == "_overlay_region" {print $1}')
+bytes=$(grep -o 'OVERLAY_BYTES 0x[0-9a-f]*u' src/cpu.h | sed 's/.* //; s/u$//')
+find "$dir/disc" -name 'ov_*.bin' -delete
+shopt -s nullglob
+for table in "$dir"/dc/ov_*_table.o; do
+  unit=$(basename "$table" | cut -d_ -f2)
+  sh-elf-ld -T tools/overlay.ld --defsym=REGION="$region" --just-symbols="$dir/archicast.elf" \
+    "$table" -o "$dir/ov_$unit.elf"
+  sh-elf-objcopy -O binary "$dir/ov_$unit.elf" "$dir/disc/ov_$unit.bin"
+  truncate -s %2048 "$dir/disc/ov_$unit.bin"
+  size=$(wc -c < "$dir/disc/ov_$unit.bin")
+  echo "overlay $unit: $size bytes"
+  [ "$size" -le $((bytes)) ] || { echo "overlay $unit does not fit in $bytes" >&2; exit 1; }
+done
 if [ "$archive" = on ]; then cp build/archive.hd "$dir/disc/archive.hd"; else mv "$dir/disc/archive.hd" "$dir/archive.hd.unused" 2>/dev/null || true; fi
 "$MKDCDISC" --allow-overwrite --disable-data-track-padding --main-elf "$dir/archicast.elf" --directory-contents "$dir/disc" \
   --title "Archicast ${ver:0:1}.${ver:1}" --author 'richstokes' --bootstrap-mr-image assets/acorn-logo.png \
