@@ -558,6 +558,24 @@ All run against the test servers from 3.11, with replays under `tests/rpc/net` (
 - `!NetPrint` sent the test page to `tests/printserver.py`: 1368 rows with ink, the same as 3.11, and the decoded page looks right
 - `!Dreambox` against the real dcvmu.com service: the command line session (directories, spool, save and load, rename, delete) and the icon bar task (menu, Quit, starting twice) both behave as on 3.11. With no server it reports that it lost touch. That used to kill the harness with SIGPIPE, on 3.11 too; the harness now ignores the signal
 
+### Colours, sound and VIDC1 (11/29)
+
+16 and 32 bit colour:
+
+- 3.71 only takes a mode selector, and so anything past 256 colours, once a mode definition file is loaded, which a Risc PC's `!Boot` does. With the VGA monitor type and no file, even 640x480 in 256 colours by selector said "Screen mode not available". `assets/modes37.mdf` goes in the pack as `Resources:$.Resources.Archicast.Modes`, and DreamApps runs `*LoadModeFile` on it after registering the pack
+- The kernel then turned down 640x480 at 16 bit for bandwidth, as there is no VRAM and the screen comes out of DRAM. The Dreamcast doesn't care about the timing, so every mode in the file also comes at 30 and 15Hz, the same lines at half and a quarter of the pixel rate. 640x480 at 16 bit fits at 30Hz
+- 32 bit stops at 640x352 (~900KB). 640x480 would need 1.2MB of screen, more than the kernel gives a DRAM-only machine. Faking 2MB of VRAM is the way past that, but it's 2MB we don't have on the console
+- Both presenters take VIDC20's 16 bit pixels as 5 bits each of red, green and blue from the bottom, and 32 bit ones as a byte each, straight to RGB565. The palette isn't applied to them, which only matters to something that sets a non-linear one for gamma
+- `tests/rpc/colours.replay` draws ColourTrans ramps in both from BASIC, so that code is traced and native
+
+16-bit sound: `*Configure SoundSystem 16bit` (CMOS `&84` bit 5) and a reset. SoundDMA then sets sound control bit 1, the serial output, and fills each buffer with a word a sample, the right channel in the low half. Bit 0 picks the 24MHz clock or a 16.9344MHz one for 44.1kHz and its halves, and a sample takes (SFR+2)*96 clocks. The harness measured 20833 and 44100 frames per virtual second at those rates, and `*Stereo 1 -127` comes out on the left. Reinitialising SoundDMA by hand instead of a reset gives silence, as the voices don't come back. 8-bit is still the default, and is what the self test times.
+
+VIDC1: Archimedes games that set their own colours write the old video chip at `0x3400000`, which a Risc PC has nothing at. A store there that would fault is taken as a VIDC1 register write instead: palette, border and pointer colours go across to VIDC20 (in 256 colours, each register sets the 16 entries it would have on VIDC1), timing, sound and control writes are dropped. A palette change part way down the frame is a split, as in `src/mach.c`, timed for a 312 line PAL frame as these games are. Lemmings gets to its title screen with no aborts. I couldn't get the scripted pointer onto START in its own mode, so the in-game split is untested on 3.71.
+
+Console (11/29, under dcload through `scripts/hw-gate.sh`, power cycled 21:35 to 21:41): one scripted run typed `*CDir`, `*Save` and `*Cat` on the real card, which now has `Work.R371` beside its `Note`, then the colours replay. Both of its checkpoints had the harness's sums, `A599C09F` at 640x480 16 bit and `6D6CA658` at 640x352 32 bit. Presenting at 32 bit takes ~1.1s of each 5s.
+
+Flycast, same replays with `HW_DUMP=1`: the framebuffer dumps at 16 and 32 bit show the ramps and circles as the harness draws them, with the 352 lines stretched to 480, and the same sums. Of note is that `main.o` never depended on the generated `replay.h`, so a second replay build kept the first build's replay; the Makefile now says it does. A second Flycast run of a disc image it had just played also seemed to boot the old one, so give each build its own file name.
+
 ### Results (11/20)
 
 `make rpc-check` runs every replay under `tests/rpc` on the all-interpreted harness and on the recompiled one, each with a blank card, and wants the same screen sum at every shot. All eleven match: `tools/rpc-runs.sh` runs them a core each, as it does the trace runs behind `make rpc-gen`, each with its own card and trace file for `armxlat.py` to merge. On 18 cores the trace and recompile take ~12s rather than ~40s with the same generated code, and the check ~7s.
@@ -602,15 +620,14 @@ Harness switches added for this, all on `build/archicast37-interp`: `DREAM_BREAK
 
 Not done, and why it's still a PoC:
 
-- Hardware has only had the four scripted runs above. Writing to a real card, the format prompt, typing and booting from a disc are all untested on 3.71
-- The software archive is in the 3.71 CDI by default, as on 3.11. 11/29 update: it mounts as `:5` with a card and lists on the recompiled harness, and in Flycast the CDI found it on the CD (`archive: 475776 sectors`) and put Archive on the icon bar. Pac-Mania runs off it into its attract mode. Lemmings doesn't: a black screen and ~49,000 data aborts at `0x3400000`. I think it writes the old Archimedes video chip directly, which faults on a Risc PC. Nothing else off the archive has been tried on 3.71, and nothing on a console
+- Hardware has only had the four scripted runs above. Writing to a real card, the format prompt, typing and booting from a disc are all untested on 3.71. 11/29 update: a fifth run wrote to the card and typed whole lines; the format prompt and booting from a disc still haven't run
+- The software archive is in the 3.71 CDI by default, as on 3.11. 11/29 update: it mounts as `:5` with a card and lists on the recompiled harness, and in Flycast the CDI found it on the CD (`archive: 475776 sectors`) and put Archive on the icon bar. Pac-Mania runs off it into its attract mode. Lemmings didn't: a black screen and ~49,000 data aborts at `0x3400000`, its frame interrupt writing the old Archimedes video chip. 11/29 update: it does now, see Colours, sound and VIDC1 above. Nothing else off the archive has been tried on 3.71, and nothing on a console
 - 11/29, the two titles the archive marks as Risc PC versions, on the harness:
   - Lemmings 2 (SA Version) gets through the Psygnosis and DMA Design intros to "Please wait" with no aborts, but hadn't reached its menu by 76s. It ran ~840 billion interpreted instructions in that time, so most likely a busy wait; on the harness that's ~10 minutes of wall time
   - Gods (R-Comp, 2001) shows its credits and the Passwords screen, then stops with "abort on data transfer at &00030594": one write to `0x3400000` from IRQ mode
-  - Of note is that 3.71's own page table leaves `0x034xxxxx` unmapped and puts VIDC20 at logical `0x03500000` (`DREAM_L1=1` prints it), so a Risc PC faults on the same write. Open question: whether the kernel's abort handler is meant to translate those old VIDC writes and something in our CPU model breaks that path, or whether these games expect a compatibility module a Risc PC owner would have loaded
+  - Of note is that 3.71's own page table leaves `0x034xxxxx` unmapped and puts VIDC20 at logical `0x03500000` (`DREAM_L1=1` prints it), so a Risc PC faults on the same write. Open question: whether the kernel's abort handler is meant to translate those old VIDC writes and something in our CPU model breaks that path, or whether these games expect a compatibility module a Risc PC owner would have loaded. 11/29 update: neither, as far as I can tell. `src/rpc/mach.c` now takes those writes as VIDC1 register writes (Colours, sound and VIDC1 above), and Lemmings gets to its title screen. Gods hasn't been tried with that
 - No floppy controller is modelled (the Risc PC's is an 82077, not the WD1772 `src/fdc.c` speaks), and the serial and parallel ports read as empty
-- Sound goes out as 8-bit log through the same path as 3.11, but nobody has listened to it. 16-bit sound is not handled
-- Only modes up to 256 colours are presented
+- Sound goes out as 8-bit log through the same path as 3.11, or 16-bit since 11/29, but nobody has listened to either
 - Speed outside the sessions. Anything they never ran is interpreted at ~1.8M instructions/s
 - An abort resumes after the first memory access of its block, as on 3.11. Nothing in a normal session aborts, but a Risc PC kernel expects to fix up and retry
 

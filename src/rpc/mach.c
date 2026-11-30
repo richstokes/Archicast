@@ -445,10 +445,27 @@ static u32 ld8_slow(u32 addr)
 	return page ? page[addr & PAGE_OFFSET] : io_read(phys, 0) & 0xFF;
 }
 
+static void vidc1_write(u32 v);
+
+/* Whether a store is to the Archimedes video chip, where nothing is mapped */
+static int is_vidc1(u32 addr)
+{
+	int fault = 0;
+	if (addr - 0x03400000u >= 0x00200000u)
+		return 0;
+	translate(addr, 1, !priv, 1, &fault);
+	return fault;
+}
+
 static void st32_slow(u32 addr, u32 v)
 {
 	u32 phys;
-	u8 *page = page_in(addr, 1, !priv, &phys);
+	u8 *page;
+	if (is_vidc1(addr)) {
+		vidc1_write(v);
+		return;
+	}
+	page = page_in(addr, 1, !priv, &phys);
 	if (page)
 		*(u32 *)(page + (addr & 0xFFCu)) = v;
 	else
@@ -841,6 +858,59 @@ static void vidc_write(u32 v)
 	}
 }
 
+/* --- VIDC1, for Archimedes software ---
+ * Games that set their own colours write the old video chip at 0x3400000, which
+ * on a Risc PC is unmapped and aborts. The palette, border and pointer colours
+ * are taken across to VIDC20; timings, sound and control are left as the OS set
+ * them. Like ../mach.c, a palette change part way down the frame is a split:
+ * the presenter gets the palette from above it, on the line a 50Hz 312 line
+ * Archimedes would have been showing, as these games time it for that. */
+static u32 pal_top[256];
+static int split_line = -1;
+static uint64_t frame_start_us;
+
+static u32 vidc1_colour(u32 e)
+{
+	return (e & 15) * 0x11 | ((e >> 4) & 15) * 0x1100 | ((e >> 8) & 15) * 0x110000;
+}
+
+static void vidc1_palette(u32 n, u32 e)
+{
+	static const u8 depth[8] = {1, 2, 4, 8, 16, 16, 32, 32};
+	u32 i;
+	if (depth[(vidc.control >> 5) & 7] != 8) {
+		vidc.palette[n] = vidc1_colour(e);
+		return;
+	}
+	/* 256 colours: the register gives the low bits, the pixel the high ones */
+	for (i = n; i < 256; i += 16)
+		vidc.palette[i] = vidc1_colour((e & 0x737) | ((i & 0x10) >> 1) | ((i & 0x60) << 1) | ((i & 0x80) << 4));
+}
+
+static void vidc1_write(u32 v)
+{
+	u32 reg = v >> 26, data = v & 0x1FFF;
+	if (reg < 16) {
+		int height = (int)vidc.vder - (int)vidc.vdsr;
+		int line = (int)((last_us - frame_start_us) / 64) - (312 - height);
+		if (split_line < 0 && line > 0 && line < height) {
+			u32 before[256];
+			memcpy(before, vidc.palette, sizeof(before));
+			vidc1_palette(reg, data);
+			if (memcmp(before, vidc.palette, sizeof(before))) {
+				memcpy(pal_top, before, sizeof(pal_top));
+				split_line = line;
+			}
+			return;
+		}
+		vidc1_palette(reg, data);
+	} else if (reg == 16) {
+		vidc.border = vidc1_colour(data);
+	} else if (reg >= 17 && reg <= 19) {
+		vidc.cursor[reg - 17] = vidc1_colour(data);
+	}
+}
+
 /* --- sound DMA ---
  * IOMD plays two buffers in turn and interrupts for the next when it swaps. */
 static struct {
@@ -907,6 +977,42 @@ static void sound_output(const u8 *src, u32 bytes, u32 period)
 		plat_sound(out, (int)n, (int)(1000000 / (period * group)));
 }
 
+/* Sixteen bit linear stereo for SoundDMA configured 16bit: a word a sample,
+ * with the right channel in the low half (*Stereo 1 -127 is the high half).
+ * The VIDC20 sends it to an external DAC at a quarter of the rate it takes bytes. */
+static void sound_output16(const u8 *src, u32 bytes, u32 rate)
+{
+	u32 frames = bytes / 4, f, n = 0, step = 1;
+	s16 out[SOUND_CHUNK * 2];
+	if (rate > 48000) { /* 50kHz, past what the AICA's stream takes */
+		rate /= 2;
+		step = 2;
+	}
+	for (f = 0; f < frames; f += step) {
+		out[n * 2] = (s16)(src[f * 4 + 2] | src[f * 4 + 3] << 8);
+		out[n * 2 + 1] = (s16)(src[f * 4] | src[f * 4 + 1] << 8);
+		if (++n == SOUND_CHUNK) {
+			plat_sound(out, (int)n, (int)rate);
+			n = 0;
+		}
+	}
+	if (n)
+		plat_sound(out, (int)n, (int)rate);
+}
+
+/* Sound control bit 0 picks VIDC20's 24MHz clock, as the OS always does for 8
+ * bit sound, or the 16.9344MHz one for the 44.1kHz family of 16 bit rates. A
+ * byte takes (SFR+2)*24 clocks, which on the 24MHz one is (SFR+2) us. */
+static u32 sound_clock(void)
+{
+	return vidc.sound_ctrl & 1 ? 24000000u : 16934400u;
+}
+
+static uint64_t sound_us(u32 bytes)
+{
+	return (uint64_t)bytes * (vidc.sound_freq + 2) * 24 * 1000000u / sound_clock();
+}
+
 /* Start the buffer the OS last described: its samples go out whole, and it is
  * done after as long as they take to play */
 static void sound_start(int n, uint64_t from)
@@ -919,8 +1025,13 @@ static void sound_start(int n, uint64_t from)
 	snd.valid[n] = 0;
 	snd.overrun = 0;
 	snd.irq = 1; /* the other buffer is wanted */
-	snd.next_us = from + (uint64_t)bytes * period;
-	if (start + bytes <= RAM_SIZE && !(vidc.sound_ctrl & 2))
+	snd.next_us = from + sound_us(bytes);
+	/* Sound control bit 1 picks the serial output, which is 16 bit */
+	if (start + bytes > RAM_SIZE)
+		return;
+	if (vidc.sound_ctrl & 2)
+		sound_output16(ram + start, bytes, sound_clock() / (period * 96));
+	else
 		sound_output(ram + start, bytes, period);
 }
 
@@ -951,7 +1062,7 @@ static void sound_write(u32 reg, u32 v)
 			 * ahead of the DAC, and its status is about the fetching: the self test
 			 * times two 512 byte buffers at 10us a byte and wants to see them both
 			 * gone in 10.03 to 10.29ms, where the playing takes 10.24. */
-			sound_start(n, last_us - 16 * (vidc.sound_freq + 2));
+			sound_start(n, last_us - sound_us(16));
 			C->budget = 0;
 		} else {
 			snd.valid[n] = 1;
@@ -1393,8 +1504,9 @@ static u32 present(void)
 	s.start = iomd.vidinit & (RAM_SIZE - 1) & ~15u;
 	s.base = iomd.vidstart & (RAM_SIZE - 1) & ~15u;
 	s.end = (iomd.vidend & (RAM_SIZE - 1) & ~15u) + 16;
-	s.palette = s.palette2 = vidc.palette;
-	s.split_line = -1;
+	s.palette = split_line >= 0 ? pal_top : vidc.palette;
+	s.palette2 = vidc.palette;
+	s.split_line = split_line;
 	s.cursor_palette[0] = vidc.cursor[0];
 	s.cursor_palette[1] = vidc.cursor[1];
 	s.cursor_palette[2] = vidc.cursor[2];
@@ -1509,6 +1621,8 @@ static void machine_tick(void)
 			}
 		}
 		next_frame_us = now + frame_period();
+		frame_start_us = now;
+		split_line = -1;
 		flyback_end_us = now + 2000;
 		flyback = 1;
 		iomd.irqa |= IRQA_FLYBACK;

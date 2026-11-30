@@ -1,0 +1,16 @@
+# 32 thousand and 16 million colours, from the mode file DreamApps loads: BASIC
+# sets each mode with OS_ScreenMode and draws ColourTrans ramps. No quotes, as
+# the harness types " as @ on 3.71's keyboard.
+key 0 12
+type basic\n
+wait 1
+type 10 DIM B% 40:B%!0=1:B%!4=640:B%!8=Y%:B%!12=L%:B%!16=-1:B%!20=-1\n
+type 20 SYS &65,0,B%:CLS\n
+type 30 FOR I%=0 TO 127:SYS &40743,(I%*2)<<24 OR (254-I%*2)<<8,,,0,0:RECTANGLE FILL I%*10,0,10,300:NEXT\n
+type 40 SYS &40743,&FF000000,,,0,0:CIRCLE FILL 640,500,150:SYS &40743,&FFFF00,,,0,0:CIRCLE FILL 300,500,100\n
+type L%=4:Y%=480:RUN\n
+wait 6
+shot build/s-colours16.ppm
+type L%=5:Y%=352:RUN\n
+wait 6
+shot build/s-colours32.ppm

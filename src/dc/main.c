@@ -27,7 +27,7 @@ static u32 line_sum[2][MAX_LINES];
 static int back_fb;
 static uint16_t *fb_addr[2];
 static void clear_buffers(void);
-static u32 wrapped[160];
+static u32 wrapped[640]; /* a 640 pixel line at 32 bits */
 static uint16_t row[640] __attribute__((aligned(32)));
 static uint16_t luts[2][256];
 static u32 lut_pairs[2][256];
@@ -37,7 +37,7 @@ static u32 lut_nibbles[2][256], lut_quads[2][256][2];
 static const uint16_t *lut = luts[0];
 static const u32 *lut_pair = lut_pairs[0], *lut_nibble = lut_nibbles[0];
 static const u32 (*lut_quad)[2] = lut_quads[0];
-static u32 last_pal[2][20];
+static u32 last_pal[2][256]; /* VIDC1's 20 registers, or VIDC20's 256 entries */
 static int last_w, last_h, last_bpp, frame_count;
 static u32 last_start;
 static volatile u32 ring_in, ring_out, sound_rate, sound_held;
@@ -404,6 +404,24 @@ static void expand_line(const screen_t *s, const u8 *src, int width, int scale)
 		return;
 	}
 	switch (s->bpp) {
+	case 16: {
+		/* VIDC20's 16 bit pixels are 5 bits each of red, green and blue from the bottom */
+		const uint16_t *p = (const uint16_t *)src;
+		for (x = 0; x < width; x++) {
+			u32 v = p[x], g = (v >> 5) & 31;
+			row[x] = (uint16_t)((v & 31) << 11 | g << 6 | (g >> 4) << 5 | ((v >> 10) & 31));
+		}
+		break;
+	}
+	case 32: {
+		/* and its 32 bit ones a byte each */
+		const u32 *p = (const u32 *)src;
+		for (x = 0; x < width; x++) {
+			u32 v = p[x];
+			row[x] = (uint16_t)((v & 0xF8) << 8 | ((v >> 5) & 0x7E0) | ((v >> 19) & 0x1F));
+		}
+		break;
+	}
 	case 4:
 		for (x = 0; x < width; x += 2) {
 			u8 v = src[x >> 1];
@@ -579,6 +597,7 @@ static void present_frame(const screen_t *s)
 	u32 *sums = line_sum[back_fb];
 	int y, drawn = 0, split = s->split_line >= 0 ? s->split_line : height;
 	const u32 *below = s->split_line >= 0 ? s->palette2 : s->palette;
+	size_t pal_bytes = (s->vidc20 ? 256 : 20) * sizeof(u32);
 	if (++frame_count & 1 && s->start == last_start)
 		return;
 	last_start = s->start;
@@ -591,16 +610,16 @@ static void present_frame(const screen_t *s)
 		int part;
 		for (part = 0; part < 2; part++) {
 			const u32 *pal = part ? below : s->palette;
-			if (!memcmp(last_pal[part], pal, sizeof(last_pal[part])))
+			if (!memcmp(last_pal[part], pal, pal_bytes))
 				continue;
-			memcpy(last_pal[part], pal, sizeof(last_pal[part]));
+			memcpy(last_pal[part], pal, pal_bytes);
 			build_lut(s, pal, part);
 			for (y = part ? split : 0; y < (part ? height : split) && y < MAX_LINES; y++)
 				line_sum[0][y] = line_sum[1][y] = 0xA5A5A5A5u;
 		}
 	} else {
-		memcpy(last_pal[0], s->palette, sizeof(last_pal[0]));
-		memcpy(last_pal[1], below, sizeof(last_pal[1]));
+		memcpy(last_pal[0], s->palette, pal_bytes);
+		memcpy(last_pal[1], below, pal_bytes);
 		last_w = width;
 		last_h = height;
 		last_bpp = s->bpp;

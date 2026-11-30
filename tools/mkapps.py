@@ -92,7 +92,8 @@ def file_record(app, entry):
     else:
         load, exec_addr = int(entry["load"], 16), int(entry["exec"], 16)
     data = entry["data"]
-    name = f"Apps.{app['name']}.{entry['name']}".encode() + b"\0"
+    path = entry.get("path") or f"Apps.{app['name']}.{entry['name']}"
+    name = path.encode() + b"\0"
     name += bytes(-len(name) & 3)
     head = struct.pack("<IIII", load, exec_addr, len(data), 3) + name
     return head + struct.pack("<I", len(data) + 4) + data + bytes(-len(data) & 3)
@@ -238,7 +239,19 @@ def printer_commands():
     items = []
     for n, command in enumerate(DORMANT_PRINTERS):
         items += [f"wake_{n}", command]
-    return items
+    return items + ["modefile", MODEFILE_COMMAND]
+
+
+# 3.71 only offers mode selectors, and so 16 and 32 bit colour, with a mode
+# definition file loaded, which a Risc PC's !Boot would do. Ours is in the pack.
+MODEFILE_PATH = "Resources.Archicast.Modes"
+MODEFILE_COMMAND = b"LoadModeFile Resources:$." + MODEFILE_PATH.encode() + b"\0"
+
+
+def load_modefile():
+    if not WAKE_PRINTERS:
+        return []
+    return [adr(0, "modefile"), 0xEF020005]  # ADR r0,command; SWI XOS_CLI
 
 
 def module_items():
@@ -281,6 +294,7 @@ def module_items():
         *wake_printers(),
         0xE3A0050F,        # MOV r0,#PACK_BASE
         0xEF061B40,        # SWI XResourceFS_RegisterFiles
+        *load_modefile(),
         0xE3A00102,        # MOV r0,#&80000000 (add a dumper)
         0xE3A01000 | DUMPER_NUMBER,  # MOV r1,#number
         0xE3A02F00 | PDRIVER_VERSION >> 2,  # MOV r2,#version
@@ -513,11 +527,13 @@ def main():
         apps = [app for app in apps if "code" not in app or "rpc" in app]
         for app in apps:
             rpc_patch(app)
+        modes = (ROOT / "assets" / "modes37.mdf").read_bytes()
+        apps.append({"name": "", "files": [{"name": "", "path": MODEFILE_PATH, "type": "fff", "data": modes}]})
     pack = build_pack(apps)
     patched = patch_rom(load_rom(rom_dir))
     out.mkdir(exist_ok=True)
     (out / "rom.bin").write_bytes(patched + pack + bytes(-len(pack) & (PAGE - 1)))
-    print(f"{len(apps)} bundled apps, pack {len(pack)} bytes")
+    print(f"{len([a for a in apps if a['name']])} bundled apps, pack {len(pack)} bytes")
 
 
 if __name__ == "__main__":

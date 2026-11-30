@@ -128,6 +128,8 @@ $(DC_OPTS):
 	@rm -f $(DCOBJ)/opts.*
 	@touch $@
 $(DCOBJ)/mach.o $(DCOBJ)/main.o $(DCOBJ)/interp.o: $(DC_OPTS)
+# A replay build includes the generated table, so a new one rebuilds main.o
+$(DCOBJ)/main.o: $(if $(HW_REPLAY),build/replay.h)
 
 $(DCOBJ)/cmos.o: src/cmos.c src/cpu.h
 	@mkdir -p $(DCOBJ)
@@ -332,6 +334,7 @@ $(RPC_DC_OPTS):
 	@find $(RPC_DCOBJ) -name 'opts.*' -delete
 	@touch $@
 $(RPC_DCOBJ)/mach.o $(RPC_DCOBJ)/main.o $(RPC_DCOBJ)/interp.o: $(RPC_DC_OPTS)
+$(RPC_DCOBJ)/main.o: $(if $(HW_REPLAY),$(RPC_DIR)/replay.h)
 
 rpc-dc: $(RPC_DIR)/archicast.elf $(RPC_OV_DC)
 

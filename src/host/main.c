@@ -73,6 +73,18 @@ static u32 rgb(u32 entry)
 	return r | (g << 8) | (b << 16);
 }
 
+/* VIDC20's 16 and 32 bit pixels are colours, not palette indices: 5 bits each
+ * of red, green and blue from the bottom, or a byte each. As 0x00BBGGRR. */
+static u32 direct_rgb(const screen_t *s, u32 a)
+{
+	if (s->bpp == 16) {
+		u32 p = s->ram[a] | (u32)s->ram[a + 1] << 8;
+		u32 r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
+		return (r << 3 | r >> 2) | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2) << 16;
+	}
+	return (s->ram[a] | (u32)s->ram[a + 1] << 8 | (u32)s->ram[a + 2] << 16);
+}
+
 static void write_shot(void)
 {
 	const screen_t *s = &last;
@@ -86,16 +98,20 @@ static void write_shot(void)
 	u32 addr = s->start, line = (u32)(s->width * s->bpp / 8);
 	for (int y = 0; y < s->height; y++) {
 		for (int x = 0; x < s->width; x++) {
-			u32 bit = (u32)x * (u32)s->bpp, a = addr + bit / 8;
+			u32 bit = (u32)x * (u32)s->bpp, a = addr + bit / 8, c;
 			if (a >= s->end)
 				a = s->base + (a - s->end);
-			u32 v = (s->ram[a] >> (bit & 7)) & ((1u << s->bpp) - 1);
-			u32 e = (s->split_line >= 0 && y >= s->split_line ? s->palette2 : s->palette)[v & 15];
-			if (s->bpp == 8)
-				e = (e & 0x737) | ((v & 0x10) >> 1) | ((v & 0x60) << 1) | ((v & 0x80) << 4);
-			u32 c = rgb(e);
-			if (s->vidc20)
-				c = s->palette[v & 255] & 0xFFFFFF;
+			if (s->bpp >= 16) {
+				c = direct_rgb(s, a);
+			} else {
+				u32 v = (s->ram[a] >> (bit & 7)) & ((1u << s->bpp) - 1);
+				u32 e = (s->split_line >= 0 && y >= s->split_line ? s->palette2 : s->palette)[v & 15];
+				if (s->bpp == 8)
+					e = (e & 0x737) | ((v & 0x10) >> 1) | ((v & 0x60) << 1) | ((v & 0x80) << 4);
+				c = rgb(e);
+				if (s->vidc20)
+					c = (s->split_line >= 0 && y >= s->split_line ? s->palette2 : s->palette)[v & 255] & 0xFFFFFF;
+			}
 			int cx = x - s->cursor_x, cy = y - s->cursor_y;
 			if (cx >= 0 && cx < 32 && cy >= 0 && cy < s->cursor_h) {
 				u32 p = (s->ram[s->cursor_addr + (u32)cy * 8 + (u32)(cx >> 2)] >> ((cx & 3) * 2)) & 3;
