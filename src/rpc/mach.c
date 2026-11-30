@@ -860,7 +860,7 @@ static void vidc_write(u32 v)
 
 /* --- VIDC1, for Archimedes software ---
  * Games that set their own colours write the old video chip at 0x3400000, which
- * on a Risc PC is unmapped and aborts. The palette, border and pointer colours
+ * 3.71 leaves unmapped, so it aborts. The palette, border and pointer colours
  * are taken across to VIDC20; timings, sound and control are left as the OS set
  * them. Like ../mach.c, a palette change part way down the frame is a split:
  * the presenter gets the palette from above it, on the line a 50Hz 312 line
@@ -890,6 +890,14 @@ static void vidc1_palette(u32 n, u32 e)
 static void vidc1_write(u32 v)
 {
 	u32 reg = v >> 26, data = v & 0x1FFF;
+	/* VIDC20 also sits at 0x3400000 on a Risc PC, and games written for one
+	 * (Gods, 2001) store to it there. VIDC1 leaves bits 13 to 25 clear, so a
+	 * write with any of them set is VIDC20's, and its palette writes go as such. */
+	if (v & 0x03FFE000u) {
+		if (v >> 28 <= 1 || (v >> 28 >= 4 && v >> 28 <= 7))
+			vidc_write(v);
+		return;
+	}
 	if (reg < 16) {
 		int height = (int)vidc.vder - (int)vidc.vdsr;
 		int line = (int)((last_us - frame_start_us) / 64) - (312 - height);

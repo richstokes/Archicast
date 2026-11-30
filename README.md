@@ -92,7 +92,7 @@ Controls: mouse left/right/middle are Select/Menu/Adjust. On a controller, stick
   </tr>
   <tr>
     <td><img src="docs/riscos371-lemmings.png" alt="Lemmings' title screen on RISC OS 3.71"></td>
-    <td></td>
+    <td><img src="docs/riscos371-gods.png" alt="Gods' high score table on RISC OS 3.71"></td>
   </tr>
 </table>
 
@@ -103,7 +103,7 @@ Boots to the desktop in Flycast in ~27s, and on a real Dreamcast under dcload in
 - **Apps**: all ten bundled apps are in Apps, Lander and Tertis included, the games as native code like on 3.11. Each has been run against its test server or played on the harness; on hardware only Ping has, so far
 - **Colours**: 32 thousand colours at 640x480 and 16 million up to 640x352, as well as the usual 256 and fewer. Pick them in the Display Manager on the icon bar, or `*WimpMode X640 Y480 C32K`. A Risc PC with no VRAM won't give a 640x480 screen 16 million colours
 - **Sound**: 8-bit as on 3.11, or 16-bit stereo after `*Configure SoundSystem 16bit` and a reset, at any of the 21 rates up to 50kHz
-- **Archimedes games**: ones that set their colours on the old video chip have those writes taken across to the new one, so Lemmings runs. Pac-Mania does too
+- **Archimedes games**: ones that set their colours on the old video chip have those writes taken across to the new one, so Lemmings and Gods run. Pac-Mania does too
 - **Not there**: the floppy
 - **Speed**: ROM code that the scripted sessions under `tests/rpc` exercise is native (~96% of those sessions). Anything they never touched is interpreted
 
