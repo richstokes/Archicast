@@ -893,9 +893,9 @@ static void vidc1_palette(u32 n, u32 e)
 static void vidc1_write(u32 v)
 {
 	u32 reg = v >> 26, data = v & 0x1FFF;
-	/* VIDC20 also sits at 0x3400000 on a Risc PC, and games written for one
-	 * (Gods, 2001) store to it there. VIDC1 leaves bits 13 to 25 clear, so a
-	 * write with any of them set is VIDC20's, and its palette writes go as such. */
+	/* VIDC20 is at 0x3400000 physically on a Risc PC, so software written for
+	 * one may store to it there. VIDC1 leaves bits 13 to 25 clear, so a write
+	 * with any of them set is VIDC20's, and its palette writes go as such. */
 	if (v & 0x03FFE000u) {
 		if (v >> 28 <= 1 || (v >> 28 >= 4 && v >> 28 <= 7))
 			vidc_write(v);

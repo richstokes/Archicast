@@ -316,8 +316,8 @@ def riscos_zip(data):
 def unzip_riscos(node):
     """Unpack the RISC OS zips under node into folders beside them, named as the zip
     without its /zip. Some releases come as a zip on the floppy for SparkFS or
-    SparkPlug to open, as R-Comp's Risc PC Gods does, and the archive disc has
-    neither, so their apps could not otherwise be run off it. Returns how many."""
+    SparkPlug to open, and the archive disc has neither, so their apps could
+    not otherwise be run off it. Returns how many."""
     count = 0
     for child in list(node.children.values()):
         if child.is_dir:

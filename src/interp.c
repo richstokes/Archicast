@@ -604,8 +604,8 @@ ls_rd:
 mul_or_undef:
 #ifdef MACH_RPC
 /* An ARM710 is v3: the long multiplies of v3M and the StrongARM do not trap,
- * as it ignores bits 23 and 22 and runs them as MUL or MLA. Software tells the
- * chips apart this way, as Gods' CPUDetect does, and picks code for that core */
+ * as it ignores bits 23 and 22 and runs them as MUL or MLA. Software that tries
+ * one to tell a 710 from a StrongARM then picks its code for the right core */
 #define MUL_MASK 0x0F0000F0u
 #else
 #define MUL_MASK 0x0FC000F0u
