@@ -129,10 +129,35 @@ static void write_shot(void)
 	fclose(f);
 }
 
+#ifdef MACH_RPC
+/* DREAM_DIRTY_CHECK=1: every screen page that changed since the last frame has
+ * to be marked dirty, or the Dreamcast would leave its lines stale */
+static void dirty_check(const screen_t *s)
+{
+	static u8 *copy;
+	static u32 misses;
+	u32 a;
+	if (!s->dirty || !getenv("DREAM_DIRTY_CHECK"))
+		return;
+	if (!copy)
+		copy = calloc(1, s->ram_size);
+	for (a = s->base & ~0xFFFu; a < s->end && a < s->ram_size; a += 4096)
+		if (memcmp(copy + a, s->ram + a, 4096)) {
+			if (!s->dirty[a >> 12] && misses++ < 20)
+				fprintf(stderr, "dirty miss: page %06X at %.2fs\n", a, virtual_us / 1e6);
+			memcpy(copy + a, s->ram + a, 4096);
+		}
+	mach_screen_clean();
+}
+#endif
+
 u32 plat_frame(const screen_t *screen)
 {
 	last = *screen;
 	frames++;
+#ifdef MACH_RPC
+	dirty_check(screen);
+#endif
 	if (virtual_us >= stop_us) {
 		write_shot();
 		mach_stop();

@@ -511,7 +511,8 @@ static void present_frame(const screen_t *s)
 	 * dcload printf runs with interrupts off, so never log more often. */
 	static uint64_t next_log;
 	static u32 log_frames, log_polls, log_flips;
-	static int dumped;
+	static int dumped, audit;
+	static u32 stale_lines;
 	uint64_t now = timer_us_gettime64();
 	log_frames++;
 	log_flips += s->start != last_start;
@@ -574,6 +575,9 @@ static void present_frame(const screen_t *s)
 			last_insns = arm_insns;
 		}
 #endif
+		printf("stale=%lu lines skipped while changed\n", (unsigned long)stale_lines);
+		stale_lines = 0;
+		audit = 1;
 		log_flips = 0;
 		present_us = 0;
 		{
@@ -598,9 +602,25 @@ static void present_frame(const screen_t *s)
 	int y, drawn = 0, split = s->split_line >= 0 ? s->split_line : height;
 	const u32 *below = s->split_line >= 0 ? s->palette2 : s->palette;
 	size_t pal_bytes = (s->vidc20 ? 256 : 20) * sizeof(u32);
+	/* Lines only need checking on pages written since either buffer was last
+	 * drawn, or under the pointer; anything else that moves them looks at all */
+#ifdef MACH_RPC
+	static u8 was_dirty[RAM_SIZE >> 12];
+	const u8 *dirty = s->dirty;
+#else
+	static u8 was_dirty[1];
+	const u8 *dirty = 0; /* 3.11 doesn't track writes */
+#endif
+	static int full = 2, last_split = -2, cursor_y[2], cursor_h[2];
+	static u32 presents;
 	if (++frame_count & 1 && s->start == last_start)
 		return;
+	presents++;
+	/* and every 2s in case something wrote the screen without a store */
+	if (s->start != last_start || s->split_line != last_split || presents % 50 == 0)
+		full = 2;
 	last_start = s->start;
+	last_split = s->split_line;
 	if (width <= 0 || height <= 0 || line_bytes == 0)
 		return;
 	scale = 640 / width;
@@ -616,6 +636,7 @@ static void present_frame(const screen_t *s)
 			build_lut(s, pal, part);
 			for (y = part ? split : 0; y < (part ? height : split) && y < MAX_LINES; y++)
 				line_sum[0][y] = line_sum[1][y] = 0xA5A5A5A5u;
+			full = 2;
 		}
 	} else {
 		memcpy(last_pal[0], s->palette, pal_bytes);
@@ -627,9 +648,26 @@ static void present_frame(const screen_t *s)
 		build_lut(s, below, 1);
 		clear_buffers();
 		sums = line_sum[back_fb];
+		full = 2;
 	}
 	for (y = 0; y < height && y < MAX_LINES; y++) {
 		const u8 *src = s->ram + addr;
+		if (!full && dirty && addr + n <= s->end) {
+			u32 p0 = addr >> 12, p1 = (addr + n - 1) >> 12;
+			if (!(dirty[p0] | dirty[p1] | was_dirty[p0] | was_dirty[p1]) &&
+				(u32)(y - s->cursor_y) >= (u32)s->cursor_h &&
+				(u32)(y - cursor_y[0]) >= (u32)cursor_h[0] && (u32)(y - cursor_y[1]) >= (u32)cursor_h[1]) {
+#ifdef HW_LOG
+				/* once a heartbeat, check a skipped line really was the same */
+				if (audit && (sum_line(s, src, n, y) ^ (u32)(y >= split)) != sums[y])
+					stale_lines++;
+#endif
+				addr += line_bytes;
+				if (addr >= s->end)
+					addr = s->base + (addr - s->end);
+				continue;
+			}
+		}
 		/* A hardware scrolled screen can wrap part way through a line */
 		if (addr < s->end && addr + n > s->end) {
 			u32 part = s->end - addr;
@@ -654,6 +692,21 @@ static void present_frame(const screen_t *s)
 		if (addr >= s->end)
 			addr = s->base + (addr - s->end);
 	}
+#ifdef HW_LOG
+	audit = 0;
+#endif
+#ifdef MACH_RPC
+	if (dirty) {
+		memcpy(was_dirty, dirty, sizeof(was_dirty));
+		mach_screen_clean();
+	}
+#endif
+	if (full)
+		full--;
+	cursor_y[1] = cursor_y[0];
+	cursor_h[1] = cursor_h[0];
+	cursor_y[0] = s->cursor_y;
+	cursor_h[0] = s->cursor_h;
 	if (drawn) {
 		vid_flip(back_fb);
 		/* Flycast only redraws after a write to the buffer it last scanned out, and a

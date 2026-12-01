@@ -5,7 +5,8 @@
 # trace boots once and plays each replay on the all-interpreted harness, each run
 # writing its own trace under DIR/trace for tools/armxlat.py to merge. check plays
 # each replay on both harnesses and wants the same screen sums, bar shots named
-# with "play", which catch a game mid run where the two builds' timing differs.
+# with "play", which catch a game mid run where the two builds' timing differs,
+# and every screen page that changes has to have been marked dirty.
 # Every run gets its own blank card, as the replays expect its icon on the icon
 # bar. Output comes out in replay order once everything has finished.
 set -uo pipefail
@@ -41,11 +42,14 @@ one() {
           grep -E "^trace" | sed "s|^|$job: |"
       fi ;;
     check)
-      local s a b
+      local s a b x y
       s=$(seconds "$job")
-      a=$(run "$name" "$interp" "$s" DREAM_REPLAY="$job" | sums)
-      b=$(run "$name" "$host" "$s" DREAM_REPLAY="$job" | sums)
-      if [ -n "$a" ] && [ "$a" = "$b" ]; then echo "ok $job $a"; else echo "FAIL $job: interpreted $a recompiled $b"; fi ;;
+      x=$(run "$name" "$interp" "$s" DREAM_REPLAY="$job" DREAM_DIRTY_CHECK=1)
+      y=$(run "$name" "$host" "$s" DREAM_REPLAY="$job" DREAM_DIRTY_CHECK=1)
+      a=$(sums <<<"$x") b=$(sums <<<"$y")
+      if [ -n "$a" ] && [ "$a" = "$b" ]; then echo "ok $job $a"; else echo "FAIL $job: interpreted $a recompiled $b"; fi
+      # a screen page that changed without a store the Dreamcast's present would see
+      grep -h "dirty miss" <<<"$x$y" | head -3 | sed "s|^|FAIL $job: |" ;;
   esac > "$work/$name.log"
 }
 

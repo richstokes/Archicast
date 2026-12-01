@@ -192,7 +192,10 @@ typedef struct {
 	u32 cursor_palette[3];
 	u32 cursor_addr;                 /* physical */
 	int cursor_x, cursor_y, cursor_h;
+	const u8 *dirty;                 /* per 4KB page of RAM, written since mach_screen_clean; null if not tracked */
 } screen_t;
+
+void mach_screen_clean(void);
 
 u32 mach_screen_sum(const screen_t *s);
 u32 mach_polls(void);

@@ -416,12 +416,51 @@ static u8 *mapped_page(u32 addr, u32 phys, int write)
 	return phys_page(phys, write);
 }
 
+/* Dirty screen pages. The screen's pages stay out of the write TLB until their
+ * first store after each present, which marks them here and puts them in, so
+ * the platform only looks at lines on pages something wrote. Every store goes
+ * through the TLB, recompiled, interpreted or in an app unit, so none is missed. */
+static u8 screen_dirty[RAM_SIZE >> PAGE_SHIFT];
+static u32 watch_lo, watch_hi; /* the screen, as page aligned RAM offsets */
+
+static void unwatch_tlb(void)
+{
+	int p, i;
+	for (p = 0; p < 2; p++)
+		for (i = 0; i < TLB_SLOTS; i++) {
+			tlb_t *e = &tlb[p][1][i];
+			if (e->tag != TLB_NONE && (u32)(e->page - ram) - watch_lo < watch_hi - watch_lo)
+				e->tag = TLB_NONE;
+		}
+}
+
+void mach_screen_clean(void)
+{
+	memset(screen_dirty + (watch_lo >> PAGE_SHIFT), 0, (watch_hi - watch_lo) >> PAGE_SHIFT);
+	unwatch_tlb();
+}
+
+static void watch_screen(u32 base, u32 end)
+{
+	u32 lo = base & ~PAGE_OFFSET, hi = (end + PAGE_OFFSET) & ~PAGE_OFFSET;
+	if (hi > RAM_SIZE || lo >= hi)
+		lo = hi = 0;
+	if (lo == watch_lo && hi == watch_hi)
+		return;
+	watch_lo = lo;
+	watch_hi = hi;
+	memset(screen_dirty, 1, sizeof(screen_dirty));
+	unwatch_tlb();
+}
+
 /* Find the page for an access and remember it. Null means I/O, at *phys. */
 static u8 *page_in(u32 addr, int write, int user, u32 *phys)
 {
 	u8 *page;
 	*phys = translate(addr, write, user, 0, 0);
 	page = mapped_page(addr, *phys, write);
+	if (page && write && (u32)(page - ram) - watch_lo < watch_hi - watch_lo)
+		screen_dirty[(u32)(page - ram) >> PAGE_SHIFT] = 1;
 	if (page) {
 		tlb_t *e = TLB_SLOT(tlb[!user][write], addr);
 		e->tag = addr >> PAGE_SHIFT;
@@ -1526,6 +1565,8 @@ static u32 present(void)
 	s.cursor_h = (int)vidc.vcer - (int)vidc.vcsr;
 	if (s.width <= 0 || s.height <= 0 || s.width > 1024 || s.height > 768)
 		s.width = s.height = 0;
+	watch_screen(s.base, s.end);
+	s.dirty = screen_dirty;
 	return plat_frame(&s);
 }
 

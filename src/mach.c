@@ -1167,7 +1167,7 @@ int mach_split_min = 9999, mach_split_max = -1;
 /* Returns the microseconds the platform took to show it */
 static u32 present(void)
 {
-	screen_t s;
+	screen_t s = {0};
 	int bpp = 1 << ((vidc.cr >> 2) & 3);
 	s.width = (vidc.hdend - vidc.hdstart) * 2;
 	s.height = vidc.vdend - vidc.vdstart;
