@@ -8,8 +8,8 @@ tests/sound.replay 97 0B84B830
 tests/hd.replay 180 1273428C - build/test-hd.img
 tests/ping.replay 102 DFCA821F
 tests/netsetup.replay 90 164FEE5A
-tests/tertis.replay 132 10E9D8A0
-tests/tertis-exit.replay 152 E1D34548
+tests/tertis.replay 132 A4370667
+tests/tertis-exit.replay 152 C6174964
 tests/web.replay 98 21637CD8
 tests/logo-lang.replay 772 26737549 build/test.adf
 tests/logo-ui.replay 196 DE19674D

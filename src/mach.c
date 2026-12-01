@@ -1169,6 +1169,9 @@ static u32 present(void)
 {
 	screen_t s = {0};
 	int bpp = 1 << ((vidc.cr >> 2) & 3);
+	/* Zeroed, so fields only the Risc PC sets (vidc20) aren't stack garbage. A
+	 * nonzero vidc20 made the platforms read a 256-entry palette past VIDC1's 16 */
+	memset(&s, 0, sizeof(s));
 	s.width = (vidc.hdend - vidc.hdstart) * 2;
 	s.height = vidc.vdend - vidc.vdstart;
 	s.bpp = bpp;
