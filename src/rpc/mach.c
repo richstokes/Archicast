@@ -1931,6 +1931,13 @@ void mach_init(const u8 *cmos_image)
 	last_us = plat_time_us();
 	next_frame_us = last_us + 20000;
 	cmos_init(cmos_image, last_us);
+	{
+		/* 16-bit sound, as *Configure SoundSystem 16bit would set: logical
+		 * CMOS byte 0x84 bit 5. SoundDMA reads it once, at reset. */
+		u8 *cm = cmos_ram(), old = cm[0xC4];
+		cm[0xC4] = (u8)(old | 0x20);
+		cm[0x3F] = (u8)(cm[0x3F] + cm[0xC4] - old);
+	}
 	if (hd_units) {
 		/* ADFS keeps the number of IDE discs in the top bits of logical CMOS byte
 		 * 0x87 and its default drive in the low bits of 0x0B, as on 3.11. The

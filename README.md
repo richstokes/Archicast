@@ -101,8 +101,8 @@ Boots to the desktop in Flycast in ~27s, and on a real Dreamcast under dcload in
 - **Hard disc**: an SD card is ADFS `:4`, as on 3.11, and the software archive mounts beside it
 - **Network**: comes up by itself with a Broadband Adapter
 - **Apps**: all ten bundled apps are in Apps, Lander and Tertis included, the games as native code like on 3.11. Each has been run against its test server or played on the harness; on hardware only Ping has, so far
-- **Colours**: 32 thousand colours at 640x480 and 16 million up to 640x352, as well as the usual 256 and fewer. Pick them in the Display Manager on the icon bar, or `*WimpMode X640 Y480 C32K`. A Risc PC with no VRAM won't give a 640x480 screen 16 million colours
-- **Sound**: 8-bit as on 3.11, or 16-bit stereo after `*Configure SoundSystem 16bit` and a reset, at any of the 21 rates up to 50kHz
+- **Colours**: the desktop starts in 32 thousand colours at 640x480. 16 million work up to 640x352, as well as the usual 256 and fewer. Pick them in the Display Manager on the icon bar, or with `*WimpMode`, e.g. `*WimpMode 27` for 3.11's 16 colour desktop. A Risc PC with no VRAM won't give a 640x480 screen 16 million colours
+- **Sound**: 16-bit stereo, at any of the 21 rates up to 50kHz. `*Configure SoundSystem 8bit` and a reset goes back to 3.11's 8-bit sound until power off
 - **Archimedes games**: ones that set their colours on the old video chip have those writes taken across to the new one, so Lemmings and Gods run. Pac-Mania does too
 - **Not there**: the floppy
 - **Speed**: ROM code that the scripted sessions under `tests/rpc` exercise is native (~96% of those sessions). Anything they never touched is interpreted

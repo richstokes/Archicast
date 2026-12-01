@@ -246,12 +246,23 @@ def printer_commands():
 # definition file loaded, which a Risc PC's !Boot would do. Ours is in the pack.
 MODEFILE_PATH = "Resources.Archicast.Modes"
 MODEFILE_COMMAND = b"LoadModeFile Resources:$." + MODEFILE_PATH.encode() + b"\0"
+# The desktop then starts in the most colours the Dreamcast can show at 640x480.
+# 16 million needs more screen memory than a machine with no VRAM gets.
+WIMPMODE_COMMAND = b"WimpMode X640 Y480 C32K\0"
 
 
 def load_modefile():
     if not WAKE_PRINTERS:
         return []
-    return [adr(0, "modefile"), 0xEF020005]  # ADR r0,command; SWI XOS_CLI
+    return [adr(0, "modefile"), 0xEF020005,  # ADR r0,command; SWI XOS_CLI
+            adr(0, "wimpmode"), 0xEF020005]
+
+
+def wimpmode_command():
+    """After init, where its ADR reaches it and the strings before init stay in range"""
+    if not WAKE_PRINTERS:
+        return []
+    return ["wimpmode", WIMPMODE_COMMAND]
 
 
 def module_items():
@@ -320,6 +331,7 @@ def module_items():
         0xEF020029,        # SWI XOS_FSControl
         0xE1500000,        # CMP r0,r0 (a failure must not fail the boot)
         0xE8BD8100,        # LDMFD sp!,{r8,pc}
+        *wimpmode_command(),
         "service",
         0xE3310027,        # TEQ r1,#&27 (Service_Reset)
         branch(EQ, "reset"),
