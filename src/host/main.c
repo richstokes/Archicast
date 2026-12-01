@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include "../cpu.h"
 
-static uint64_t virtual_us;
+uint64_t virtual_us;
 static u32 us_step = 40, us_jitter, jitter = 12345;
 static uint64_t stop_us;
 static const char *shot_path;

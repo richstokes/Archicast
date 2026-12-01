@@ -205,7 +205,18 @@ void plat_thread_start(void *(*fn)(void *))
 
 void plat_sleep_ms(int ms)
 {
+	static int stall = -1;
 	usleep((useconds_t)ms * 1000);
+	/* DREAM_STALL=us adds that much virtual time to each 1ms sleep, which only
+	 * the main thread's retry loops take, such as Dreambox waiting on its
+	 * worker. It stands in for a console whose main thread loses the CPU to the
+	 * network for a while, and the timer ticks that then come due at once. */
+	if (stall < 0)
+		stall = getenv("DREAM_STALL") ? atoi(getenv("DREAM_STALL")) : 0;
+	if (ms == 1 && stall) {
+		extern uint64_t virtual_us;
+		virtual_us += (uint64_t)stall;
+	}
 }
 
 uint64_t plat_wall_ms(void)

@@ -1138,6 +1138,7 @@ static void sound_write(u32 reg, u32 v)
 
 static u32 ticks_ahead;
 static u32 t0_owed, stood_ticks; /* see step_timer and machine_tick */
+static uint64_t t0_owed_us;      /* when machine_tick may hand over the next owed tick */
 static void step_timer(int n, u32 ticks);
 static void io_sync(void);
 
@@ -1640,9 +1641,16 @@ static void machine_tick(void)
 {
 	uint64_t now = time_sync();
 	u32 took;
-	if (t0_owed && !(iomd.irqa & IRQA_T0)) {
+	/* Owed ticks go a quarter of a period apart. 3.71 clears timer 0 and then
+	 * turns interrupts back on while it handles the tick, so one handed over the
+	 * moment it clears lands inside the last one's handler. After a console
+	 * stalled for a few seconds, as it can while Dreambox waits on the network,
+	 * that nested hundreds deep and ran off the end of the 8K IRQ stack. */
+	if (t0_owed && !(iomd.irqa & IRQA_T0) && now >= t0_owed_us) {
+		u32 period = iomd.latch[0] ? iomd.latch[0] + 1 : 0x10001;
 		t0_owed--;
 		iomd.irqa |= IRQA_T0;
+		t0_owed_us = now + period / 8; /* ticks are 2MHz */
 	}
 	if (now >= next_frame_us || frame_due) {
 		if (!frame_due)
@@ -1777,6 +1785,8 @@ void mach_dump(void)
 			fclose(f);
 	}
 #endif
+	plat_log("banked sp: usr=%08X fiq=%08X irq=%08X svc=%08X abt=%08X und=%08X\n", bank_sp[0], bank_sp[1],
+		bank_sp[2], bank_sp[3], bank_sp[4], bank_sp[5]);
 	plat_log("mode=%02X psr=%08X control=%08X ttb=%08X dacr=%08X\n", mode5, cpsr_get(), cp15.control,
 		cp15.ttb, cp15.dacr);
 	for (i = 0; i < 15; i++)
