@@ -284,6 +284,7 @@ void undef_insn(u32 pc)
 	TAIL(dispatch(4));
 }
 
+u32 mach_miss_pc;
 static u32 abort_addr, abort_pc, abort_count;
 
 static void data_abort(u32 addr, u32 status)
@@ -294,8 +295,10 @@ static void data_abort(u32 addr, u32 status)
 	if (abort_count <= 8)
 		plat_log("data abort at pc=%07X addr=%08X fsr=%02X mode=%02X\n", C->cur, addr, status, mode5);
 #ifndef __sh__
-	if (getenv("DREAM_ABORT_STOP"))
+	if (getenv("DREAM_ABORT_STOP")) {
+		mach_miss_pc = C->cur;
 		plat_fatal("stopping at the first data abort\n");
+	}
 #endif
 	cp15.far = addr;
 	cp15.fsr = status;
@@ -1366,7 +1369,6 @@ static void io_write(u32 a, u32 v, int word)
 #ifdef ARM_INTERP
 void arm_interp(u32 pc);
 #endif
-u32 mach_miss_pc;
 
 static void prefetch_abort(u32 pc)
 {
@@ -1722,6 +1724,16 @@ void mach_dump(void)
 			if (v >= lo && v < hi)
 				plat_log("zero %04X = %08X\n", i, v);
 		}
+	}
+	if (getenv("DREAM_MDUMP")) {
+		/* Logical memory lo-hi as hex words, one a line, to build/mdump.txt */
+		u32 lo = 0, hi = 0;
+		FILE *f = fopen("build/mdump.txt", "w");
+		sscanf(getenv("DREAM_MDUMP"), "%x-%x", &lo, &hi);
+		for (u32 a = lo & ~3u; f && a < hi; a += 4)
+			fprintf(f, "%08X\n", mach_peek(a));
+		if (f)
+			fclose(f);
 	}
 #endif
 	plat_log("mode=%02X psr=%08X control=%08X ttb=%08X dacr=%08X\n", mode5, cpsr_get(), cp15.control,

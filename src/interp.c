@@ -602,7 +602,20 @@ ls_rd:
 	pc += 4;
 	continue;
 mul_or_undef:
-		if ((i & 0x0FC000F0u) == 0x90) {
+#ifdef MACH_RPC
+/* An ARM710 is v3: the long multiplies of v3M and the StrongARM do not trap,
+ * as it ignores bits 23 and 22 and runs them as MUL or MLA. Software tells the
+ * chips apart this way, as Gods' CPUDetect does, and picks code for that core */
+#define MUL_MASK 0x0F0000F0u
+#else
+#define MUL_MASK 0x0FC000F0u
+#endif
+		if ((i & MUL_MASK) == 0x90) {
+#if defined(MACH_RPC) && !defined(__sh__)
+			static int longs;
+			if ((i & 0x00800000u) && longs++ < 4)
+				plat_log("long multiply %08X at pc=%07X runs as MUL\n", i, pc);
+#endif
 			u32 r = REG(i & 15) * REG((i >> 8) & 15);
 			if (i & (1u << 21))
 				r += REG((i >> 12) & 15);
@@ -624,21 +637,6 @@ mul_or_undef:
 				st32i(at, v);
 			}
 			REG((i >> 12) & 15) = old;
-			pc += 4;
-			continue;
-		}
-		if ((i & 0x0F8000F0u) == 0x00800090u) { /* the long multiplies */
-			u32 m = REG(i & 15), s = REG((i >> 8) & 15);
-			int lo = (i >> 12) & 15, hi = (i >> 16) & 15;
-			uint64_t v = i & (1u << 22) ? (uint64_t)((int64_t)(s32)m * (s32)s) : (uint64_t)m * s;
-			if (i & (1u << 21))
-				v += (uint64_t)REG(hi) << 32 | REG(lo);
-			REG(lo) = (u32)v;
-			REG(hi) = (u32)(v >> 32);
-			if (i & (1u << 20)) {
-				C->fn = (u32)(v >> 32);
-				C->fz = v != 0;
-			}
 			pc += 4;
 			continue;
 		}

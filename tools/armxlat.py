@@ -61,11 +61,9 @@ def ror(value, amount):
 
 
 def is_mul(i):
-    return i & 0x0FC000F0 == 0x00000090
-
-
-def is_long_mul(i):
-    return RPC and i & 0x0F8000F0 == 0x00800090
+    # An ARM710 is v3, without the long multiplies of v3M and the StrongARM. It
+    # ignores bits 23 and 22 and runs them as MUL or MLA, as the interpreter does
+    return i & (0x0F0000F0 if RPC else 0x0FC000F0) == 0x00000090
 
 
 def is_swp(i):
@@ -293,19 +291,6 @@ class Emit:
         if i & (1 << 20):
             self.line("C->fn=r; C->fz=r;")
 
-    def long_mul(self):
-        i = self.i
-        hi, lo, rs, rm = (i >> 16) & 15, (i >> 12) & 15, (i >> 8) & 15, i & 15
-        if i & (1 << 22):
-            self.line(f"uint64_t v=(uint64_t)((int64_t)(s32)C->r[{rm}]*(s32)C->r[{rs}]);")
-        else:
-            self.line(f"uint64_t v=(uint64_t)C->r[{rm}]*C->r[{rs}];")
-        if i & (1 << 21):
-            self.line(f"v+=(uint64_t)C->r[{hi}]<<32|C->r[{lo}];")
-        self.line(f"C->r[{lo}]=(u32)v; C->r[{hi}]=(u32)(v>>32);")
-        if i & (1 << 20):
-            self.line("C->fn=(u32)(v>>32); C->fz=v!=0;")
-
     def swp(self):
         i = self.i
         rn, rd, rm = (i >> 16) & 15, (i >> 12) & 15, i & 15
@@ -436,8 +421,6 @@ class Emit:
         k = (i >> 25) & 7
         if is_mul(i):
             body.mul(live)
-        elif is_long_mul(i):
-            body.long_mul()
         elif is_swp(i):
             body.swp()
         elif is_cp15(i):

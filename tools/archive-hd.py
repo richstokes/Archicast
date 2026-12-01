@@ -15,8 +15,9 @@ half are and its title is close to the one they came from. Sound dumps are place
 before damaged ones, so a broken copy only survives when nothing better exists. A
 !Sprites that is not sprite data stops the Filer with an error box whenever the
 folder around it opens, so a blank one is emptied and an app whose file holds other
-files' bytes comes off the disc. A ReadMe in the root maps each folder back to
-its archive name.
+files' bytes comes off the disc. Zips made on RISC OS are unpacked into a folder
+beside them, as nothing on the disc could open them. A ReadMe in the root maps
+each folder back to its archive name.
 
 usage: archive-hd.py OUT [--cache DIR] [--limit N] [--refresh]
 
@@ -28,6 +29,7 @@ import concurrent.futures
 import difflib
 import hashlib
 import html
+import io
 import json
 import os
 import re
@@ -41,6 +43,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 import adfs
 
@@ -273,6 +276,68 @@ def prune_broken(node, path, problems):
         prune_broken(child, where, problems)
 
 
+def riscos_zip(data):
+    """The tree in a zip made on RISC OS, or None for any other zip or a file that is not one.
+
+    Every file has to carry the Acorn extra field (ID "AC", then "ARC0", load, exec
+    and attributes), as that is where the file types are. Names have their dots and
+    slashes swapped back, as Info-ZIP and SparkFS store them the other way round."""
+    if data[:4] != b"PK\x03\x04":
+        return None
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+        root = adfs.Entry("$", attrs=0x08)
+        for info in z.infolist():
+            extra, meta = info.extra, None
+            while len(extra) >= 4:
+                tag, size = struct.unpack_from("<HH", extra)
+                if tag == 0x4341 and size >= 16 and extra[4:8] == b"ARC0":
+                    meta = struct.unpack_from("<III", extra, 8)
+                extra = extra[4 + size:]
+            parts = [p.replace(".", "/") for p in info.filename.split("/") if p]
+            if not parts:
+                continue
+            node = root
+            for p in parts[:-1]:
+                node = node.subdir(p)
+            if info.is_dir():
+                folder = node.subdir(parts[-1])
+                if meta:
+                    folder.load, folder.exec_ = meta[:2]
+            elif meta is None:
+                return None
+            else:
+                node.add(adfs.Entry(parts[-1], meta[0], meta[1], meta[2] & 0xFF or 0x03, z.read(info)))
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError, struct.error):
+        return None  # damaged, or packed by a method zipfile lacks (shrink, implode)
+    return root if root.children else None
+
+
+def unzip_riscos(node):
+    """Unpack the RISC OS zips under node into folders beside them, named as the zip
+    without its /zip. Some releases come as a zip on the floppy for SparkFS or
+    SparkPlug to open, as R-Comp's Risc PC Gods does, and the archive disc has
+    neither, so their apps could not otherwise be run off it. Returns how many."""
+    count = 0
+    for child in list(node.children.values()):
+        if child.is_dir:
+            count += unzip_riscos(child)
+            continue
+        tree = riscos_zip(child.data)
+        if tree is None:
+            continue
+        count += 1 + unzip_riscos(tree)
+        name = base = re.sub(r"(?i)/zip$", "", child.name) or "Zip"
+        n = 2
+        while node.get(name) is not None and node.get(name) is not child:
+            name = "%s%d" % (base, n)
+            n += 1
+        del node.children[child.name.lower()]
+        tree.name = name
+        node.add(tree)
+    return count
+
+
 def merge(dest, src, into_disk=None):
     """Copy src's children into dest. A clash that is not the same bytes goes under DiskN."""
     for child in src.children.values():
@@ -457,6 +522,7 @@ def candidates(args):
                 except (ValueError, IndexError, KeyError, OSError, struct.error) as e:
                     print("  unreadable %s: %s" % (stem, e), file=sys.stderr)
                     continue
+                args.unzipped += unzip_riscos(tree)
                 prune_broken(tree, "$", problems)
                 if not tree.children:
                     continue
@@ -476,6 +542,7 @@ def main():
     ap.add_argument("--refresh", action="store_true", help="fetch the listings again")
     args = ap.parse_args()
     args.missing = 0
+    args.unzipped = 0
     # The image only depends on this script, adfs.py and the downloads, so a
     # checkout with the same tools copies a finished one out of the cache
     here = os.path.dirname(os.path.abspath(__file__))
@@ -547,6 +614,7 @@ def main():
             moved += relocate(entry, path)
             titled[path] = (entry, bundled[id(entry)], path.split(".")[0])
     print("  rewrote floppy paths in %d files" % moved, file=sys.stderr)
+    print("  unpacked %d RISC OS zips" % args.unzipped, file=sys.stderr)
     system, count = shared_system(root)
     root.add(system)
     print("  !System with %d modules" % count, file=sys.stderr)
